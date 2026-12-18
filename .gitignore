@@ -1,0 +1,12 @@
+ao
+/data/
+/web/node_modules/
+/web/dist/
+*.db
+*.db-wal
+*.db-shm
+.env
+secrets.env
+.ao/runtime/
+.ao/workflows/
+.agents/rules/ao-pod-contract.md

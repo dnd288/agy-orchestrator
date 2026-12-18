@@ -1,0 +1,152 @@
+api_version: ao/v1
+id: controlled-feature-factory
+name: Controlled Feature Factory (Workflow + Cross-Model Audit)
+description: |
+  Standard governed Antigravity factory: read-only intake locks scope & AC -> workflow Pod executes bounded builder subagents -> System 0 Zero-Trust Verify -> isolated Claude Reviewer Pod -> Final Verifier View Report -> Hybrid HITL merge gate.
+workspace_mode: git_worktree
+
+orchestrator:
+  enabled: true
+  model: gemini-4-hydrogen-low
+  max_context_bytes: 16384
+  timeout_ms: 25000
+
+shared_context:
+  enabled: true
+  max_bytes: 16384
+  initial_seed_md: |
+    Keep changes strictly inside declared allowed_paths. Cite real file paths and test exit codes; never invent synthetic citations.
+
+roles:
+  intake:
+    archetype: intake-auditor
+    label: Intake Auditor
+    mention: "@intake"
+    model: gemini-4-carbon-high
+    effort: medium
+    read_only: true
+    skills: [ao-pod-discipline]
+    can_write_artifacts: [acceptance_contract]
+
+  coordinator:
+    archetype: pod-coordinator
+    label: Pod Coordinator
+    mention: "@coordinator"
+    model: gemini-4-neon-high
+    effort: high
+    skills: [ao-pod-discipline, ao-workflow-orchestration]
+    can_write_artifacts: [implementation_dossier]
+
+  builder:
+    archetype: scoped-builder
+    label: Scoped Builder
+    mention: "@builder"
+    model: gemini-4-neon-high
+    effort: high
+    skills: [ao-pod-discipline]
+    can_write_artifacts: [build_notes, implementation_dossier]
+
+  reviewer:
+    archetype: neutral-reviewer
+    label: Neutral Reviewer (Claude)
+    mention: "@reviewer"
+    model: claude-sonnet-5-5-high
+    effort: high
+    read_only: true
+    skills: [ao-pod-discipline, ao-adversarial-review]
+
+  verifier:
+    archetype: final-verifier
+    label: Final Verifier
+    mention: "@verifier"
+    model: claude-sonnet-5-5-high
+    effort: medium
+    skills: [ao-pod-discipline, ao-delivery-report]
+    can_write_artifacts: [final_delivery_report]
+
+stages:
+  - id: intake_contract
+    kind: pod
+    title: 1. Read-Only Intake Contract
+    role: intake
+    produces_artifact: acceptance_contract
+    pod:
+      mode: single
+      workspace: inherit
+      max_retries: 1
+      guardrails:
+        read_only: true
+        on_scope_violation: rollback_and_fail
+        timeout_sec: 300
+        max_turns: 4
+    prompt: |
+      Inspect {{room.worktree_path}} for task "{{room.title}}".
+      Do NOT edit any files. Produce a concise acceptance_contract specifying measurable AC-01..AC-05, target files, protected paths, and verification commands.
+
+  - id: build_feature
+    kind: pod
+    title: 2. Bounded Workflow Build Pod
+    depends_on: [intake_contract]
+    role: coordinator
+    produces_artifact: implementation_dossier
+    pod:
+      mode: workflow
+      workspace: share
+      worker_roles: [builder]
+      max_retries: 2
+      guardrails:
+        allowed_paths: ["**"]
+        protected_paths: [".env*", "*.pem", "*.key", "secrets*"]
+        on_scope_violation: rollback_and_fail
+        timeout_sec: 900
+        max_turns: 8
+        max_subagents: 4
+    prompt: |
+      Implement "{{room.title}}" inside {{room.worktree_path}} per acceptance_contract.
+      Delegate focused coding tasks via .ao/workflows/ or subagents to @builder, verify tests pass, and write implementation_dossier summarizing changed files and test output.
+
+  - id: verify_gate
+    kind: command_gate
+    title: 3. System 0 Zero-Trust Verify
+    depends_on: [build_feature]
+    cmd: "git status --short"
+    timeout_sec: 120
+    on_pass: cross_model_review
+    on_fail: build_feature
+
+  - id: cross_model_review
+    kind: review_loop
+    title: 4. Isolated Cross-Model Review
+    depends_on: [verify_gate]
+    max_loops: 2
+    reviewer_role: reviewer
+    author_role: builder
+    target_artifact: implementation_dossier
+    trigger_loop_on_severities: [HALLUCINATION, MUST_FIX]
+
+  - id: final_verify
+    kind: pod
+    title: 5. Final Verifier & Delivery Report
+    depends_on: [cross_model_review]
+    role: verifier
+    produces_artifact: final_delivery_report
+    pod:
+      mode: single
+      workspace: inherit
+      max_retries: 1
+      guardrails:
+        read_only: false
+        protected_paths: [".env*", "*.pem", "*.key", "secrets*"]
+        on_scope_violation: fail
+        timeout_sec: 420
+        max_turns: 5
+    prompt: |
+      Verify the final repository state on HEAD against acceptance_contract and resolved reviewer findings.
+      Emit final_delivery_report with exact changed files, verified test results, and quick local run instructions.
+
+  - id: hitl_approve
+    kind: hitl_gate
+    title: 6. Human Approval & Merge
+    depends_on: [final_verify]
+    auto_verify_diff_on_mention: true
+    requires_explicit_approval_for: [local_merge]

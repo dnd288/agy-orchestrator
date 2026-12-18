@@ -1,0 +1,168 @@
+api_version: ao/v1
+id: swarm-studio-audited
+name: 2-End Audited Swarm Studio (System 2 + Swarm Pods)
+description: |
+  Full System 0-1-2 Control Plane managing bounded Swarm Execution Pods (isolated branch/share workspaces), System 1 fast decision routing, isolated cross-model Claude critique, and Final Live Smoke Report.
+workspace_mode: git_worktree
+
+orchestrator:
+  enabled: true
+  model: gemini-4-hydrogen-low
+  max_context_bytes: 16384
+  timeout_ms: 25000
+
+shared_context:
+  enabled: true
+  max_bytes: 16384
+  initial_seed_md: |
+    Swarm workers do NOT auto-load .agents/rules/; every swarm worker brief MUST include its verbatim allowed_paths and protected_paths contract.
+
+roles:
+  auditor:
+    archetype: intake-auditor
+    label: Intake Auditor
+    mention: "@auditor"
+    model: gemini-4-carbon-high
+    effort: medium
+    read_only: true
+    skills: [ao-pod-discipline]
+    can_write_artifacts: [acceptance_contract]
+
+  lead:
+    archetype: pod-coordinator
+    label: System 2 Studio Lead
+    mention: "@lead"
+    model: gemini-pro-orchestrator-neon
+    effort: high
+    skills: [ao-pod-discipline, ao-swarm-coordination]
+    can_write_artifacts: [release_dossier]
+
+  backend_builder:
+    archetype: scoped-builder
+    label: Backend Specialist
+    mention: "@backend"
+    model: gemini-4-neon-high
+    effort: high
+    skills: [ao-pod-discipline]
+
+  frontend_builder:
+    archetype: scoped-builder
+    label: Frontend Specialist
+    mention: "@frontend"
+    model: gemini-4-neon-high
+    effort: high
+    skills: [ao-pod-discipline]
+
+  reviewer:
+    archetype: neutral-reviewer
+    label: Cross-Model Reviewer
+    mention: "@reviewer"
+    model: claude-opus-5-5-high
+    effort: high
+    read_only: true
+    skills: [ao-pod-discipline, ao-adversarial-review]
+
+  verifier:
+    archetype: final-verifier
+    label: Final Verifier
+    mention: "@verifier"
+    model: claude-sonnet-5-5-high
+    effort: medium
+    skills: [ao-pod-discipline, ao-delivery-report]
+    can_write_artifacts: [final_delivery_report]
+
+stages:
+  - id: intake_audit
+    kind: pod
+    title: 1. Intake Contract (Read-Only)
+    role: auditor
+    produces_artifact: acceptance_contract
+    pod:
+      mode: single
+      workspace: inherit
+      guardrails:
+        read_only: true
+        on_scope_violation: rollback_and_fail
+        timeout_sec: 300
+    prompt: |
+      Audit {{room.worktree_path}} (read-only) for "{{room.title}}". Define measurable AC-01..AC-05, disjoint backend vs frontend write paths, and System 0 verification commands.
+
+  - id: studio_orchestrate
+    kind: supervisor
+    title: 2. System 2 Native Control Plane + Swarm Pods
+    depends_on: [intake_audit]
+    lead_role: lead
+    lead_harness: auto
+    allowed_workers: [backend_builder, frontend_builder]
+    max_turns: 6
+    max_delegations: 12
+    max_parallel_workers: 2
+    timeout_sec: 1200
+    produces_artifact: release_dossier
+    auto_hitl_on_synthesize: false
+    pod:
+      mode: swarm
+      workspace: branch
+      guardrails:
+        allowed_paths: ["**"]
+        protected_paths: [".env*", "*.pem", "*.key", "secrets*"]
+        on_scope_violation: rollback_and_fail
+        timeout_sec: 1200
+        max_subagents: 4
+    decision_router:
+      enabled: true
+      provider: auto
+      min_confidence: 0.85
+      intake_triage: true
+      post_step_route: true
+      pre_hitl_audit: true
+    prompt: |
+      Coordinate @backend_builder and @frontend_builder in disjoint workspaces using swarm_brief and ao_run_gate checks. Verify all tests pass before synthesizing release_dossier.
+
+  - id: route_quality
+    kind: decision_gate
+    title: 3. System 1 Quality Router
+    depends_on: [studio_orchestrate]
+    provider: auto
+    state_from: [acceptance_contract, release_dossier]
+    questions:
+      - id: ready_for_review
+        kind: noul
+        prompt: Does release_dossier confirm implementation and checks completed?
+    routes:
+      - when: answers.ready_for_review == "yes"
+        goto: adversarial_review
+      - default: studio_orchestrate
+
+  - id: adversarial_review
+    kind: review_loop
+    title: 4. Cross-Model Adversarial Review (Claude Opus 5.5)
+    depends_on: [route_quality]
+    max_loops: 2
+    reviewer_role: reviewer
+    author_role: lead
+    target_artifact: release_dossier
+    trigger_loop_on_severities: [HALLUCINATION, MUST_FIX]
+
+  - id: live_smoke_report
+    kind: pod
+    title: 5. Final Verifier & Delivery Report
+    depends_on: [adversarial_review]
+    role: verifier
+    produces_artifact: final_delivery_report
+    pod:
+      mode: single
+      workspace: inherit
+      guardrails:
+        protected_paths: [".env*", "*.pem", "*.key", "secrets*"]
+        on_scope_violation: fail
+        timeout_sec: 480
+    prompt: |
+      Re-run verification on HEAD, run any applicable smoke checks, and publish final_delivery_report.
+
+  - id: hitl_release
+    kind: hitl_gate
+    title: 6. Human Release Approval
+    depends_on: [live_smoke_report]
+    auto_verify_diff_on_mention: true
+    requires_explicit_approval_for: [local_merge]

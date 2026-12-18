@@ -1,0 +1,75 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestParseAgyModelsOutput(t *testing.T) {
+	raw := "\r⠋ Fetching available models...\r\ngemini-4-neon-high            Gemini 4 Neon (High)\nclaude-sonnet-5-5-high         Claude Sonnet 5.5 (High)\ngemini-pro-orchestrator-neon  Orchestrator (Neon)\n"
+	models := ParseAgyModelsOutput(raw)
+	if len(models) != 3 {
+		t.Fatalf("expected 3 models, got %d (%+v)", len(models), models)
+	}
+	if models[0].ID != "gemini-4-neon-high" || models[0].Tier != "gemini" {
+		t.Fatalf("unexpected model[0]: %+v", models[0])
+	}
+	if models[1].ID != "claude-sonnet-5-5-high" || models[1].Tier != "claude" {
+		t.Fatalf("unexpected model[1]: %+v", models[1])
+	}
+	if models[2].Tier != "orchestrator" {
+		t.Fatalf("unexpected model[2] tier: %+v", models[2])
+	}
+}
+
+func TestSecretsSaveAndLoad(t *testing.T) {
+	tmp := t.TempDir()
+	secPath := filepath.Join(tmp, "secrets.env")
+	t.Cleanup(func() { _ = os.Unsetenv("DEEPSEEK_API_KEY") })
+
+	if err := SaveSecretsFile(secPath, map[string]string{"DEEPSEEK_API_KEY": "sk-test-123456"}, nil); err != nil {
+		t.Fatalf("SaveSecretsFile failed: %v", err)
+	}
+	entries, err := ParseEnvFile(secPath)
+	if err != nil {
+		t.Fatalf("ParseEnvFile failed: %v", err)
+	}
+	if entries["DEEPSEEK_API_KEY"] != "sk-test-123456" {
+		t.Fatalf("expected key preserved, got %+v", entries)
+	}
+	cfg := &Config{SecretsPath: secPath, DeepSeekAPIKey: "sk-test-123456"}
+	if got := cfg.System2BackendLabel(); got != "turbo:deepseek_api" {
+		t.Fatalf("expected turbo:deepseek_api, got %s", got)
+	}
+	if err := SaveSecretsFile(secPath, nil, []string{"DEEPSEEK_API_KEY"}); err != nil {
+		t.Fatalf("SaveSecretsFile clear failed: %v", err)
+	}
+	cfg.RefreshFromEnv()
+	if got := cfg.System2BackendLabel(); got != "zero-key:agy_light" {
+		t.Fatalf("expected zero-key:agy_light after clear, got %s", got)
+	}
+}
+
+func TestProbeAgyHostTempHome(t *testing.T) {
+	tmp := t.TempDir()
+	fakeBin := filepath.Join(tmp, "agy")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\necho 'not running'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	credDir := filepath.Join(tmp, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(credDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(credDir, "antigravity-oauth-token"), []byte("tok_abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st := ProbeAgyHost(tmp, fakeBin)
+	if !st.BinaryFound || !st.Authenticated || !st.Ready {
+		t.Fatalf("expected Ready=true, got %+v", st)
+	}
+	if st.SharedServerAlive {
+		t.Fatalf("expected SharedServerAlive=false when script exits 1")
+	}
+}

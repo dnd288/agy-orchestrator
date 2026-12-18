@@ -1,0 +1,553 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@theme {
+  /* Quiet Graphite Monochrome Neutral Scale */
+  --color-zinc-950: #08090b;
+  --color-zinc-900: #111215;
+  --color-zinc-800: #1e2026;
+  --color-zinc-700: #2c2f38;
+  --color-zinc-600: #454954;
+  --color-zinc-500: #636875;
+  --color-zinc-400: #9499a4;
+  --color-zinc-300: #bcc0c9;
+  --color-zinc-200: #d8dce3;
+  --color-zinc-100: #eceef1;
+  --color-zinc-50: #ffffff;
+
+  /* Desaturated Semantic Accents */
+  --color-sky-200: #b2d1ff;
+  --color-sky-300: #85b5ff;
+  --color-sky-400: #5e9bff;
+  --color-sky-500: #5e9bff;
+  --color-sky-950: #101824;
+
+  --color-cyan-200: #b2d1ff;
+  --color-cyan-300: #85b5ff;
+  --color-cyan-400: #5e9bff;
+  --color-cyan-500: #5e9bff;
+
+  --color-amber-100: #f3dfb8;
+  --color-amber-200: #e8c37e;
+  --color-amber-300: #d99b3c;
+  --color-amber-400: #d99b3c;
+  --color-amber-500: #d99b3c;
+  --color-amber-950: #211a0f;
+
+  --color-emerald-200: #a2d8b4;
+  --color-emerald-300: #76bf90;
+  --color-emerald-400: #4ca66b;
+  --color-emerald-500: #4ca66b;
+  --color-emerald-950: #0f1f16;
+
+  --color-rose-200: #eea0a2;
+  --color-rose-300: #e67d80;
+  --color-rose-400: #df5a5d;
+  --color-rose-500: #df5a5d;
+  --color-rose-950: #241213;
+
+  --color-indigo-200: #b8beed;
+  --color-indigo-300: #8b94df;
+  --color-indigo-400: #5e6ad2;
+  --color-indigo-500: #5e6ad2;
+  --color-indigo-950: #141626;
+
+  /* Comfortable structural radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    font-family: var(--font-sans);
+    background-color: var(--bg-default);
+    color: var(--fg-primary);
+    font-feature-settings: "cv01" 1, "ss03" 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    font-feature-settings: "cv01" 1, "ss03" 1;
+  }
+
+  code,
+  pre,
+  kbd,
+  samp,
+  .font-mono {
+    font-family: var(--font-mono);
+    letter-spacing: var(--tracking-mono);
+  }
+
+  :focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(255, 255, 255, 0.12);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(255, 255, 255, 0.22);
+  }
+}
+
+.wm-tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+@keyframes wm-sse-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.wm-sse-pulse {
+  animation: wm-sse-pulse 2.2s ease-in-out infinite;
+}
+
+.wm-activity-bar {
+  height: 2px;
+  background: var(--border-subtle);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  position: relative;
+}
+
+@keyframes wm-activity-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+.wm-activity-fill {
+  height: 100%;
+  width: 44%;
+  background: var(--status-running);
+  animation: wm-activity-sweep 1.8s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wm-sse-pulse,
+  .wm-activity-fill,
+  .animate-spin,
+  .animate-ping,
+  .animate-pulse {
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   Editorial Chat Turns + Role / Harness / Model Micro-Highlights (OD Run 3)
+   ========================================================================== */
+
+.wm-editorial-msg {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+  position: relative;
+  padding: 4px 6px;
+  border-radius: 8px;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.wm-editorial-msg:not(.is-human-card):hover {
+  background: rgba(255, 255, 255, 0.016);
+}
+
+.wm-editorial-msg.is-after-open {
+  padding-top: 22px;
+  border-top: 1px solid var(--border-subtle);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.wm-editorial-msg.is-human-card {
+  grid-template-columns: 32px minmax(0, 1fr);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  box-shadow: inset 2.5px 0 0 var(--accent);
+  border-radius: 8px;
+  padding: 15px 16px 15px 18px;
+  margin-block: 2px;
+}
+
+.wm-msg-gutter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-height: 0;
+}
+
+.wm-msg-avatar {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--fg-secondary);
+  user-select: none;
+}
+
+.wm-msg-spine {
+  width: 1.5px;
+  flex: 1 1 auto;
+  min-height: 12px;
+  border-radius: 1px;
+  background: linear-gradient(
+    to bottom,
+    var(--msg-spine-color, var(--border-default)) 0%,
+    rgba(255, 255, 255, 0.015) 100%
+  );
+}
+
+.wm-editorial-msg[data-role-tone="human"] {
+  --msg-spine-color: var(--role-human-spine);
+}
+.wm-editorial-msg[data-role-tone="human"] .wm-msg-avatar {
+  border-radius: 50%;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  border-color: transparent;
+}
+
+.wm-editorial-msg[data-role-tone="lead"] {
+  --msg-spine-color: var(--role-lead-spine);
+}
+.wm-editorial-msg[data-role-tone="lead"] .wm-msg-avatar {
+  background: var(--role-lead-bg);
+  color: var(--role-lead-fg);
+  border-color: var(--role-lead-border);
+}
+
+.wm-editorial-msg[data-role-tone="reviewer"] {
+  --msg-spine-color: var(--role-reviewer-spine);
+}
+.wm-editorial-msg[data-role-tone="reviewer"] .wm-msg-avatar {
+  background: var(--role-reviewer-bg);
+  color: var(--role-reviewer-fg);
+  border-color: var(--role-reviewer-border);
+}
+
+.wm-editorial-msg[data-role-tone="pm"] {
+  --msg-spine-color: var(--role-pm-spine);
+}
+.wm-editorial-msg[data-role-tone="pm"] .wm-msg-avatar {
+  background: var(--role-pm-bg);
+  color: var(--role-pm-fg);
+  border-color: var(--role-pm-border);
+}
+
+.wm-editorial-msg[data-role-tone="specialist"] {
+  --msg-spine-color: var(--role-specialist-spine);
+}
+.wm-editorial-msg[data-role-tone="specialist"] .wm-msg-avatar {
+  background: var(--role-specialist-bg);
+  color: var(--role-specialist-fg);
+  border-color: var(--role-specialist-border);
+}
+
+.wm-editorial-msg[data-role-tone="system"] {
+  --msg-spine-color: var(--role-system-spine);
+}
+.wm-editorial-msg[data-role-tone="system"] .wm-msg-avatar {
+  border-radius: 6px;
+  background: var(--role-system-bg);
+  color: var(--role-system-fg);
+  border-color: var(--role-system-border);
+}
+
+.wm-role-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  border: 1px solid var(--role-system-border);
+  background: var(--role-system-bg);
+  color: var(--role-system-fg);
+}
+
+.wm-role-tag[data-role-tone="human"] {
+  background: var(--role-human-bg);
+  color: var(--role-human-fg);
+  border-color: var(--role-human-border);
+}
+
+.wm-role-tag[data-role-tone="lead"] {
+  background: var(--role-lead-bg);
+  color: var(--role-lead-fg);
+  border-color: var(--role-lead-border);
+}
+
+.wm-role-tag[data-role-tone="reviewer"] {
+  background: var(--role-reviewer-bg);
+  color: var(--role-reviewer-fg);
+  border-color: var(--role-reviewer-border);
+}
+
+.wm-role-tag[data-role-tone="pm"] {
+  background: var(--role-pm-bg);
+  color: var(--role-pm-fg);
+  border-color: var(--role-pm-border);
+}
+
+.wm-role-tag[data-role-tone="specialist"] {
+  background: var(--role-specialist-bg);
+  color: var(--role-specialist-fg);
+  border-color: var(--role-specialist-border);
+}
+
+.wm-role-tag[data-role-tone="system"] {
+  background: var(--role-system-bg);
+  color: var(--role-system-fg);
+  border-color: var(--role-system-border);
+}
+
+.wm-runtime-badge {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 4px;
+  border: 1px solid var(--harness-border);
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  max-width: 100%;
+}
+
+.wm-runtime-harness {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 6px;
+  background: var(--harness-bg);
+  color: var(--harness-fg);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.wm-runtime-harness-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 1.5px;
+  flex: none;
+  background: var(--fg-secondary);
+}
+
+.wm-runtime-harness-dot[data-harness="agy"],
+.wm-runtime-harness-dot[data-harness="gemini"] {
+  background: var(--accent-hover);
+}
+
+.wm-runtime-harness-dot[data-harness="native_lead"],
+.wm-runtime-harness-dot[data-harness="deepseek_api"],
+.wm-runtime-harness-dot[data-harness="codex"] {
+  background: var(--status-running);
+}
+
+.wm-runtime-harness-dot[data-harness="muse"] {
+  background: var(--status-pass);
+}
+
+.wm-runtime-harness-dot[data-harness="omp"],
+.wm-runtime-harness-dot[data-harness="opencode"],
+.wm-runtime-harness-dot[data-harness="claude"] {
+  background: var(--status-warn);
+}
+
+.wm-runtime-harness-dot[data-harness="mcp"],
+.wm-runtime-harness-dot[data-harness="hitl"],
+.wm-runtime-harness-dot[data-harness="launchpad"],
+.wm-runtime-harness-dot[data-harness="ui"] {
+  background: var(--fg-strong);
+  border-radius: 50%;
+}
+
+.wm-runtime-model {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-left: 1px solid var(--border-subtle);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--model-neutral-bg);
+  color: var(--model-neutral-fg);
+}
+
+.wm-runtime-model[data-model-family="claude"] {
+  background: var(--model-claude-bg);
+  color: var(--model-claude-fg);
+}
+
+.wm-runtime-model[data-model-family="gemini"] {
+  background: var(--model-gemini-bg);
+  color: var(--model-gemini-fg);
+}
+
+.wm-runtime-model[data-model-family="deepseek"] {
+  background: var(--model-deepseek-bg);
+  color: var(--model-deepseek-fg);
+}
+
+.wm-runtime-model[data-model-family="glm"] {
+  background: var(--model-glm-bg);
+  color: var(--model-glm-fg);
+}
+
+.wm-runtime-model[data-model-family="human"] {
+  background: var(--model-human-bg);
+  color: var(--model-human-fg);
+}
+
+.wm-model-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  background: var(--model-neutral-bg);
+  color: var(--model-neutral-fg);
+}
+
+.wm-model-tag[data-model-family="claude"] {
+  background: var(--model-claude-bg);
+  color: var(--model-claude-fg);
+}
+
+.wm-model-tag[data-model-family="gemini"] {
+  background: var(--model-gemini-bg);
+  color: var(--model-gemini-fg);
+}
+
+.wm-model-tag[data-model-family="deepseek"] {
+  background: var(--model-deepseek-bg);
+  color: var(--model-deepseek-fg);
+}
+
+.wm-model-tag[data-model-family="glm"] {
+  background: var(--model-glm-bg);
+  color: var(--model-glm-fg);
+}
+
+.wm-model-tag[data-model-family="human"] {
+  background: var(--model-human-bg);
+  color: var(--model-human-fg);
+}
+
+/* ==========================================================================
+   Playbooks Studio — React Flow Quiet Graphite Theme
+   ========================================================================== */
+
+.wm-flow-canvas .react-flow__pane {
+  background: var(--bg-default);
+}
+
+.wm-flow-canvas .react-flow__controls {
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: var(--shadow-popover);
+}
+
+.wm-flow-canvas .react-flow__controls-button {
+  background: var(--bg-surface);
+  color: var(--fg-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+  width: 28px;
+  height: 28px;
+}
+
+.wm-flow-canvas .react-flow__controls-button:hover {
+  background: var(--bg-surface-hover);
+  color: var(--fg-primary);
+}
+
+.wm-flow-canvas .react-flow__controls-button:last-child {
+  border-bottom: none;
+}
+
+.wm-flow-canvas .react-flow__controls-button svg {
+  fill: currentColor;
+}
+
+.wm-flow-canvas .react-flow__minimap {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: var(--shadow-popover);
+}
+
+.wm-flow-canvas .react-flow__handle {
+  width: 8px;
+  height: 8px;
+  background: var(--bg-elevated);
+  border: 1.5px solid var(--border-strong);
+  transition: border-color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+}
+
+.wm-flow-canvas .react-flow__attribution {
+  background: transparent;
+  color: var(--fg-tertiary);
+  font-size: 9px;
+  opacity: 0.55;
+}
+
+.wm-flow-node {
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    opacity var(--motion-fast) var(--ease-standard);
+}

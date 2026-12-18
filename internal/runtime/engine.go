@@ -1,0 +1,741 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"agy-orchestrator/internal/agy"
+	"agy-orchestrator/internal/config"
+	"agy-orchestrator/internal/debate"
+	"agy-orchestrator/internal/domain"
+	"agy-orchestrator/internal/gate"
+	"agy-orchestrator/internal/playbook"
+	"agy-orchestrator/internal/store"
+	"agy-orchestrator/internal/telemetry"
+)
+
+type EngineOpts struct {
+	Store     *store.Store
+	Config    *config.Config
+	Playbooks map[string]playbook.Playbook
+	Tracer    *telemetry.Tracer
+	EmitEvent func(domain.SSEEvent)
+}
+
+type Engine struct {
+	store        *store.Store
+	cfg          *config.Config
+	playbooks    map[string]playbook.Playbook
+	pbMu         sync.RWMutex
+	tracer       *telemetry.Tracer
+	emitEventFn  func(domain.SSEEvent)
+	workspaceMgr *agy.WorkspaceManager
+	compiler     *agy.Compiler
+	registry     *agy.SessionRegistry
+	podRunner    *agy.PodRunner
+	hitl         *HITLCoordinator
+	pmCurator    *PMCurator
+
+	runsMu     sync.Mutex
+	activeRuns map[string]context.CancelFunc // runID -> cancel
+	steerMu    sync.Mutex
+	steers     map[string][]string // roomID -> pending steer notes
+}
+
+func NewEngine(opts EngineOpts) *Engine {
+	reg := agy.NewSessionRegistry()
+	runner := agy.NewPodRunner(reg)
+	e := &Engine{
+		store:        opts.Store,
+		cfg:          opts.Config,
+		playbooks:    make(map[string]playbook.Playbook, len(opts.Playbooks)),
+		tracer:       opts.Tracer,
+		emitEventFn:  opts.EmitEvent,
+		workspaceMgr: agy.NewWorkspaceManager(opts.Config.DataDir),
+		compiler:     agy.NewCompiler(),
+		registry:     reg,
+		podRunner:    runner,
+		activeRuns:   map[string]context.CancelFunc{},
+		steers:       map[string][]string{},
+	}
+	for k, v := range opts.Playbooks {
+		e.playbooks[k] = v
+	}
+	e.hitl = NewHITLCoordinator(opts.Store, e.emitEvent)
+	e.pmCurator = NewPMCurator(opts.Store, opts.Config, runner, e.emitEvent)
+	e.hitl.SetAutoResumeHandler(e.handleAutoResumeHITL)
+	return e
+}
+
+func (e *Engine) SetEventCallback(fn func(domain.SSEEvent)) {
+	e.emitEventFn = fn
+	if e.hitl != nil {
+		e.hitl.emitEvent = fn
+	}
+	if e.pmCurator != nil {
+		e.pmCurator.emitEvent = fn
+	}
+	if e.tracer != nil {
+		e.tracer.SetEventSink(fn)
+	}
+}
+
+func (e *Engine) emitEvent(ev domain.SSEEvent) {
+	if e.emitEventFn != nil {
+		e.emitEventFn(ev)
+	}
+}
+
+func (e *Engine) UpdatePlaybooks(pbs map[string]playbook.Playbook) {
+	e.pbMu.Lock()
+	e.playbooks = make(map[string]playbook.Playbook, len(pbs))
+	for k, v := range pbs {
+		e.playbooks[k] = v
+	}
+	e.pbMu.Unlock()
+}
+
+func (e *Engine) GetPlaybook(id string) (playbook.Playbook, bool) {
+	e.pbMu.RLock()
+	defer e.pbMu.RUnlock()
+	pb, ok := e.playbooks[id]
+	return pb, ok
+}
+
+func (e *Engine) SnapshotPlaybooks() []playbook.Playbook {
+	e.pbMu.RLock()
+	defer e.pbMu.RUnlock()
+	out := make([]playbook.Playbook, 0, len(e.playbooks))
+	for _, pb := range e.playbooks {
+		out = append(out, pb)
+	}
+	return out
+}
+
+func (e *Engine) HITL() *HITLCoordinator       { return e.hitl }
+func (e *Engine) PodRunner() *agy.PodRunner    { return e.podRunner }
+func (e *Engine) Registry() *agy.SessionRegistry { return e.registry }
+func (e *Engine) Tracer() *telemetry.Tracer    { return e.tracer }
+func (e *Engine) WorkspaceMgr() *agy.WorkspaceManager { return e.workspaceMgr }
+
+// SteerRoom pushes live guidance both immediately into active `agy` stdin (if running)
+// AND into the durable steer queue returned by `ao_poll_steer`.
+func (e *Engine) SteerRoom(ctx context.Context, roomID, note string) (bool, error) {
+	clean := strings.TrimSpace(note)
+	if clean == "" {
+		return false, fmt.Errorf("steer note cannot be empty")
+	}
+	e.steerMu.Lock()
+	e.steers[roomID] = append(e.steers[roomID], clean)
+	e.steerMu.Unlock()
+
+	liveDelivered := e.registry.SendSteerToRoom(roomID, clean)
+	if e.store != nil {
+		msg := &domain.RoomMessage{
+			RoomID:      roomID,
+			MessageKind: domain.MsgKindSteer,
+			ActorID:     "act_human_owner",
+			AuthorBadge: "Live Steer",
+			SummaryMD:   clean,
+			CreatedVia:  "ui",
+		}
+		_ = e.store.AddMessage(ctx, msg)
+		e.emitEvent(domain.SSEEvent{Type: "room.message", RoomID: roomID, Payload: msg})
+	}
+	return liveDelivered, nil
+}
+
+func (e *Engine) PollSteer(roomID string) []string {
+	return e.drainSteers(roomID)
+}
+
+func (e *Engine) drainSteers(roomID string) []string {
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	out := e.steers[roomID]
+	delete(e.steers, roomID)
+	return out
+}
+
+// AttachExternalSession connects an active interactive `agy` conversation to an `ao` War-Room (2-way sync).
+func (e *Engine) AttachExternalSession(ctx context.Context, roomID, playbookID, repoPath, title, convID string) (domain.Room, domain.Run, error) {
+	if strings.TrimSpace(convID) != "" {
+		if existing, err := e.store.GetRoomByExternalConvID(ctx, convID); err == nil {
+			runs, _ := e.store.ListRuns(ctx, existing.ID)
+			var run domain.Run
+			if len(runs) > 0 {
+				run = runs[len(runs)-1]
+			}
+			return existing, run, nil
+		}
+	}
+	if strings.TrimSpace(roomID) != "" {
+		rm, err := e.store.GetRoom(ctx, roomID)
+		if err != nil {
+			return domain.Room{}, domain.Run{}, err
+		}
+		if convID != "" {
+			_ = e.store.UpdateRoomExternalConv(ctx, rm.ID, convID)
+			rm.ExternalConvID = convID
+		}
+		latest, _ := e.store.GetLatestRunByRoom(ctx, rm.ID)
+		return rm, latest, nil
+	}
+
+	if playbookID == "" {
+		playbookID = "controlled-feature-factory"
+	}
+	if title == "" {
+		title = "Live Agy Session"
+	}
+	wsMode := domain.WorkspaceProjectDir
+	if strings.TrimSpace(repoPath) == "" {
+		wsMode = domain.WorkspaceScratchRO
+	}
+	rm := domain.Room{
+		PlaybookID:     playbookID,
+		Title:          title,
+		Status:         domain.RoomRunning,
+		WorkspaceMode:  wsMode,
+		RepoPath:       repoPath,
+		ExternalConvID: convID,
+	}
+	if err := e.store.CreateRoom(ctx, &rm); err != nil {
+		return domain.Room{}, domain.Run{}, err
+	}
+	run := domain.Run{
+		RoomID:        rm.ID,
+		TriggerKind:   domain.TriggerExternalSession,
+		TriggerPrompt: title,
+		Status:        domain.RunRunning,
+	}
+	if err := e.store.CreateRun(ctx, &run); err != nil {
+		return domain.Room{}, domain.Run{}, err
+	}
+	e.postSystemMessage(ctx, rm.ID, run.ID, "", domain.MsgKindSystem, "2-Way Sync", fmt.Sprintf("Attached external `agy` conversation `%s` to War-Room.", firstNonEmpty(convID, "session")))
+	return rm, run, nil
+}
+
+// handleAutoResumeHITL resumes either a paused stage-level Run OR wakes an exited `agy --resume <convId>` session.
+func (e *Engine) handleAutoResumeHITL(ctx context.Context, cp domain.HITLCheckpoint) {
+	if e.store == nil {
+		return
+	}
+	_ = e.store.UpdateRoomStatus(ctx, cp.RoomID, domain.RoomRunning)
+	if cp.AgyConversationID != "" {
+		rm, err := e.store.GetRoom(ctx, cp.RoomID)
+		if err != nil {
+			return
+		}
+		workDir := firstNonEmpty(rm.WorktreePath, rm.RepoPath)
+		resumePrompt := fmt.Sprintf("[AO HITL RESUME — Checkpoint %s]\nHuman Decision: %s\nNote: %s\nProceed strictly under your Pod Contract.", cp.ID, cp.Decision, cp.Note)
+		res, execErr := e.podRunner.Execute(ctx, agy.PodExecRequest{
+			RoomID:       rm.ID,
+			RunID:        cp.RunID,
+			AttemptID:    domain.NewID("att"),
+			BinaryPath:   e.cfg.AgyBinary,
+			BrainDir:     e.cfg.AgyBrainDir,
+			WorkDir:      workDir,
+			ResumeConvID: cp.AgyConversationID,
+			Prompt:       resumePrompt,
+			MCPURL:       e.mcpURL(),
+			Timeout:      10 * time.Minute,
+			PodTicket: domain.PodTicket{
+				ID:     cp.PodTicketID,
+				RoomID: cp.RoomID,
+				RunID:  cp.RunID,
+			},
+			OnDelta: func(d string) {
+				e.emitEvent(domain.SSEEvent{Type: "attempt.delta", RoomID: rm.ID, Payload: map[string]any{"podId": cp.PodTicketID, "delta": d}})
+			},
+		})
+		_ = e.store.ResolveHITLCheckpoint(ctx, cp.ID, domain.HITLResumed, cp.Decision, cp.Note)
+		msg := "Resumed session exited cleanly."
+		if execErr != nil {
+			msg = "Resume error: " + firstNonEmpty(res.ErrorMessage, execErr.Error())
+		} else if strings.TrimSpace(res.RawOutput) != "" {
+			msg = summarizeOutput(res.RawOutput, msg)
+		}
+		e.postSystemMessage(ctx, rm.ID, cp.RunID, cp.StageExecID, domain.MsgKindHITL, "Agy Auto-Resumed", msg)
+		e.emitEvent(domain.SSEEvent{Type: "hitl.resumed", RoomID: rm.ID, Payload: map[string]any{"checkpointId": cp.ID, "convId": cp.AgyConversationID}})
+	}
+
+	if cp.RunID != "" {
+		if run, err := e.store.GetRun(ctx, cp.RunID); err == nil && run.Status == domain.RunWaitingHITL {
+			if cp.Status == domain.HITLRejected {
+				_ = e.store.UpdateRunState(ctx, run.ID, domain.RunFailed, run.CurrentStageID, run.ResumeCursor, true)
+				_ = e.store.UpdateRoomStatus(ctx, cp.RoomID, domain.RoomFailed)
+			} else {
+				_, _ = e.ResumeRun(ctx, cp.RoomID, run.ID, cp.Note)
+			}
+		}
+	}
+}
+
+func (e *Engine) StartRun(ctx context.Context, roomID, triggerKind, prompt string) (domain.Run, error) {
+	rm, err := e.store.GetRoom(ctx, roomID)
+	if err != nil {
+		return domain.Run{}, fmt.Errorf("get room: %w", err)
+	}
+	pb, ok := e.GetPlaybook(rm.PlaybookID)
+	if !ok {
+		return domain.Run{}, fmt.Errorf("playbook %q not loaded", rm.PlaybookID)
+	}
+	if triggerKind == "" {
+		triggerKind = domain.TriggerInitialDAG
+	}
+	run := domain.Run{
+		RoomID:        roomID,
+		TriggerKind:   triggerKind,
+		TriggerPrompt: prompt,
+		Status:        domain.RunRunning,
+	}
+	if err := e.store.CreateRun(ctx, &run); err != nil {
+		return domain.Run{}, err
+	}
+	_ = e.store.UpdateRoomStatus(ctx, roomID, domain.RoomRunning)
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	e.runsMu.Lock()
+	e.activeRuns[run.ID] = cancel
+	e.runsMu.Unlock()
+
+	go func() {
+		defer func() {
+			e.runsMu.Lock()
+			delete(e.activeRuns, run.ID)
+			e.runsMu.Unlock()
+			cancel()
+		}()
+		e.executeDAG(runCtx, rm, pb, run, prompt)
+	}()
+
+	return run, nil
+}
+
+func (e *Engine) ResumeRun(ctx context.Context, roomID, runID, note string) (domain.Run, error) {
+	rm, err := e.store.GetRoom(ctx, roomID)
+	if err != nil {
+		return domain.Run{}, err
+	}
+	run, err := e.store.GetRun(ctx, runID)
+	if err != nil {
+		return domain.Run{}, err
+	}
+	pb, ok := e.GetPlaybook(rm.PlaybookID)
+	if !ok {
+		return domain.Run{}, fmt.Errorf("playbook %q not loaded", rm.PlaybookID)
+	}
+	run.Status = domain.RunRunning
+	if note != "" {
+		run.ResumeCursor.LastFeedback = note
+	}
+	_ = e.store.UpdateRunState(ctx, run.ID, domain.RunRunning, run.CurrentStageID, run.ResumeCursor, false)
+	_ = e.store.UpdateRoomStatus(ctx, rm.ID, domain.RoomRunning)
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	e.runsMu.Lock()
+	e.activeRuns[run.ID] = cancel
+	e.runsMu.Unlock()
+
+	go func() {
+		defer func() {
+			e.runsMu.Lock()
+			delete(e.activeRuns, run.ID)
+			e.runsMu.Unlock()
+			cancel()
+		}()
+		e.executeDAG(runCtx, rm, pb, run, note)
+	}()
+	return run, nil
+}
+
+func (e *Engine) CancelRun(ctx context.Context, roomID, runID string) error {
+	e.runsMu.Lock()
+	cancel := e.activeRuns[runID]
+	e.runsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	e.registry.CancelRoom(roomID)
+	if e.store != nil {
+		if run, err := e.store.GetRun(ctx, runID); err == nil {
+			_ = e.store.UpdateRunState(ctx, runID, domain.RunCancelled, run.CurrentStageID, run.ResumeCursor, true)
+		}
+		_ = e.store.UpdateRoomStatus(ctx, roomID, domain.RoomFailed)
+		e.postSystemMessage(ctx, roomID, runID, "", domain.MsgKindSystem, "Run Cancelled", "Execution cancelled by operator.")
+	}
+	return nil
+}
+
+type execState struct {
+	mu        sync.RWMutex
+	room      domain.Room
+	playbook  playbook.Playbook
+	runID     string
+	cursor    domain.ResumeCursor
+	artifacts map[string]domain.Artifact
+	completed map[string]bool
+	skipped   map[string]bool
+}
+
+func newExecState(rm domain.Room, pb playbook.Playbook, run domain.Run, existing []domain.Artifact) *execState {
+	st := &execState{
+		room:      rm,
+		playbook:  pb,
+		runID:     run.ID,
+		cursor:    run.ResumeCursor,
+		artifacts: map[string]domain.Artifact{},
+		completed: map[string]bool{},
+		skipped:   map[string]bool{},
+	}
+	for _, a := range existing {
+		st.artifacts[a.ArtifactKey] = a
+	}
+	for _, cid := range run.ResumeCursor.CompletedNodes {
+		st.completed[cid] = true
+	}
+	return st
+}
+
+func (st *execState) getRoom() domain.Room { st.mu.RLock(); defer st.mu.RUnlock(); return st.room }
+func (st *execState) setRoom(r domain.Room) { st.mu.Lock(); st.room = r; st.mu.Unlock() }
+func (st *execState) isCompleted(id string) bool { st.mu.RLock(); defer st.mu.RUnlock(); return st.completed[id] || st.skipped[id] }
+func (st *execState) markCompleted(id string) {
+	st.mu.Lock()
+	if !st.completed[id] {
+		st.completed[id] = true
+		st.cursor.CompletedNodes = append(st.cursor.CompletedNodes, id)
+	}
+	st.mu.Unlock()
+}
+func (st *execState) setArtifact(a domain.Artifact) { st.mu.Lock(); st.artifacts[a.ArtifactKey] = a; st.mu.Unlock() }
+func (st *execState) artifactsSnapshot() map[string]domain.Artifact {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	cp := make(map[string]domain.Artifact, len(st.artifacts))
+	for k, v := range st.artifacts {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (e *Engine) executeDAG(ctx context.Context, rm domain.Room, pb playbook.Playbook, run domain.Run, promptNote string) {
+	runStarted := time.Now()
+	existingArts, _ := e.store.ListArtifacts(ctx, rm.ID)
+	st := newExecState(rm, pb, run, existingArts)
+	_, _ = e.pmCurator.Curate(ctx, rm, pb, run.ID, "intake", firstNonEmpty(promptNote, rm.Title), false)
+
+	// Sequential-topological pass: pick stages whose dependencies are satisfied until done or paused
+	for {
+		if ctx.Err() != nil {
+			_ = e.store.UpdateRunState(context.Background(), run.ID, domain.RunCancelled, "", st.cursor, true)
+			return
+		}
+		var nextStage *playbook.Stage
+		for i := range pb.Stages {
+			cand := &pb.Stages[i]
+			if st.isCompleted(cand.ID) {
+				continue
+			}
+			depsOK := true
+			for _, dep := range cand.DependsOn {
+				if !st.isCompleted(dep) {
+					depsOK = false
+					break
+				}
+			}
+			if depsOK {
+				nextStage = cand
+				break
+			}
+		}
+		if nextStage == nil {
+			break
+		}
+
+		stageExec := &domain.StageExecution{
+			ID:        domain.NewID("stx"),
+			RunID:     run.ID,
+			RoomID:    rm.ID,
+			StageID:   nextStage.ID,
+			StageKind: nextStage.Kind,
+			RoleID:    nextStage.Role,
+			Status:    domain.StageRunning,
+		}
+		_ = e.store.CreateStageExecution(ctx, stageExec)
+		_ = e.store.UpdateRunState(ctx, run.ID, domain.RunRunning, nextStage.ID, st.cursor, false)
+		e.emitEvent(domain.SSEEvent{Type: "stage.started", RoomID: rm.ID, Payload: stageExec})
+
+		status, jumpStage, err := e.runStage(ctx, st, *nextStage, stageExec.ID)
+		if err != nil {
+			_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageFailed, "", nil, nil)
+			_ = e.store.UpdateRunState(context.Background(), run.ID, domain.RunFailed, nextStage.ID, st.cursor, true)
+			_ = e.store.UpdateRoomStatus(context.Background(), rm.ID, domain.RoomFailed)
+			e.postSystemMessage(ctx, rm.ID, run.ID, stageExec.ID, domain.MsgKindSystem, "Stage Failed", fmt.Sprintf("Stage `%s` failed: %v", nextStage.ID, err))
+			e.emitEvent(domain.SSEEvent{Type: "run.failed", RoomID: rm.ID, Payload: map[string]any{"runId": run.ID, "error": err.Error()}})
+			return
+		}
+
+		if status == domain.StageWaitingHITL {
+			_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageSucceeded, "", nil, nil)
+			st.markCompleted(nextStage.ID)
+			_ = e.store.UpdateRunState(ctx, run.ID, domain.RunWaitingHITL, nextStage.ID, st.cursor, false)
+			_ = e.store.UpdateRoomStatus(ctx, rm.ID, domain.RoomWaitingHITL)
+			e.emitEvent(domain.SSEEvent{Type: "run.waiting_hitl", RoomID: rm.ID, Payload: map[string]any{"runId": run.ID, "stageId": nextStage.ID}})
+			return
+		}
+
+		_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageSucceeded, "", nil, nil)
+		st.markCompleted(nextStage.ID)
+		e.emitEvent(domain.SSEEvent{Type: "stage.finished", RoomID: rm.ID, Payload: stageExec})
+
+		if jumpStage != "" {
+			// Reset target jump stage if jumping backward (e.g. command_gate on_fail retry)
+			st.mu.Lock()
+			if st.completed[jumpStage] {
+				delete(st.completed, jumpStage)
+			}
+			st.mu.Unlock()
+		}
+	}
+
+	_ = e.store.UpdateRunState(ctx, run.ID, domain.RunCompleted, "", st.cursor, true)
+	_ = e.store.UpdateRoomStatus(ctx, rm.ID, domain.RoomApproved)
+	e.tracer.RecordSpan(ctx, domain.TraceSpan{
+		RunID:      run.ID,
+		RoomID:     rm.ID,
+		SpanKind:   domain.SpanKindRun,
+		Name:       "run:" + pb.ID,
+		Status:     domain.SpanStatusOK,
+		StartedAt:  runStarted.UTC().Format(time.RFC3339Nano),
+		EndedAt:    time.Now().UTC().Format(time.RFC3339Nano),
+		DurationMs: time.Since(runStarted).Milliseconds(),
+	}, nil)
+	e.emitEvent(domain.SSEEvent{Type: "run.completed", RoomID: rm.ID, Payload: map[string]any{"runId": run.ID}})
+}
+
+func (e *Engine) runStage(ctx context.Context, st *execState, stage playbook.Stage, stageExecID string) (string, string, error) {
+	rm := st.getRoom()
+	pb := st.playbook
+
+	switch stage.Kind {
+	case "pod":
+		_, err := e.executePodStage(ctx, st, stage, stageExecID, stage.Role, "", "", pb.Roles[stage.Role].ReadOnly)
+		return domain.StageSucceeded, "", err
+
+	case "supervisor":
+		err := e.executeSupervisorStage(ctx, st, stage, stageExecID)
+		return domain.StageSucceeded, "", err
+
+	case "command_gate":
+		cwd := firstNonEmpty(rm.WorktreePath, rm.RepoPath)
+		to := time.Duration(stage.TimeoutSec) * time.Second
+		if to <= 0 {
+			to = 120 * time.Second
+		}
+		cmdRes := gate.NewCommandGateRunner().Run(ctx, stage.Cmd, cwd, to, nil)
+		gStatus := domain.SpanStatusOK
+		jump := stage.OnPass
+		if cmdRes.ExitCode != 0 {
+			gStatus = domain.SpanStatusError
+			jump = stage.OnFail
+		}
+		e.tracer.RecordSpan(ctx, domain.TraceSpan{
+			RunID: st.runID, RoomID: rm.ID, StageExecID: stageExecID,
+			SpanKind: domain.SpanKindSystem0Gate, Name: "cmd_gate:" + stage.ID,
+			Status: gStatus, DurationMs: cmdRes.DurationMs,
+		}, nil)
+		e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindGateResult, "System 0 Gate",
+			fmt.Sprintf("Command `%s` exited `%d` (%dms).\n```\n%s\n```", stage.Cmd, cmdRes.ExitCode, cmdRes.DurationMs, cmdRes.StdoutTail))
+		if cmdRes.ExitCode != 0 && stage.OnFail == "" {
+			return domain.StageFailed, "", fmt.Errorf("command_gate %q exited %d: %s", stage.Cmd, cmdRes.ExitCode, cmdRes.StderrTail)
+		}
+		return domain.StageSucceeded, jump, nil
+
+	case "decision_gate":
+		var sb strings.Builder
+		sb.WriteString("Room Goal: " + rm.Title + "\n\n")
+		arts := st.artifactsSnapshot()
+		for _, k := range stage.StateFrom {
+			if a, ok := arts[k]; ok {
+				sb.WriteString(fmt.Sprintf("## Artifact `%s` (v%d)\n%s\n\n", k, a.Version, summarizeOutput(a.ContentMD, "")))
+			}
+		}
+		eval := gate.ResolveDecisionEvaluator(e.cfg, e.podRunner, stage.Provider)
+		resp, err := eval.Evaluate(ctx, gate.EvalRequest{
+			State:            sb.String(),
+			Questions:        stage.Questions,
+			Routes:           stage.Routes,
+			AllowLongContext: stage.AllowLongContext,
+		})
+		if err != nil {
+			return domain.StageFailed, "", err
+		}
+		_ = e.store.InsertDecisionGateLog(ctx, &domain.DecisionGateLog{
+			StageExecID: stageExecID, RoomID: rm.ID, Provider: resp.Provider, StateHash: resp.StateHash,
+			StateTokensEst: resp.StateTokensEst, LongContextUsed: resp.LongContextUsed,
+			QuestionsJSON: resp.QuestionsJSON, AnswersJSON: resp.AnswersJSON,
+			ChosenRoute: resp.ChosenRoute, MinConfidence: resp.MinConfidence, LatencyMs: resp.LatencyMs,
+			InputTokens: resp.InputTokens, CostUSD: resp.CostUSD,
+		})
+		e.tracer.RecordSpan(ctx, domain.TraceSpan{
+			RunID: st.runID, RoomID: rm.ID, StageExecID: stageExecID,
+			SpanKind: domain.SpanKindSystem1Router, Name: "decision_gate:" + stage.ID,
+			ModelName: resp.Model, Status: domain.SpanStatusOK, DurationMs: resp.LatencyMs,
+		}, nil)
+		e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindGateResult, "System 1 Route",
+			fmt.Sprintf("Provider `%s` chose route **`%s`** (minConf=%.2f, %dms).", resp.Provider, resp.ChosenRoute, resp.MinConfidence, resp.LatencyMs))
+		return domain.StageSucceeded, resp.ChosenRoute, nil
+
+	case "review_loop":
+		return domain.StageSucceeded, "", e.executeReviewLoop(ctx, st, stage, stageExecID)
+
+	case "hitl_gate":
+		title := firstNonEmpty(stage.Title, stage.ID)
+		qMD := fmt.Sprintf("Stage `%s` awaiting human approval.", title)
+		if len(stage.RequiresExplicitApprovalFor) > 0 {
+			qMD += "\n\nActions requiring approval: `" + strings.Join(stage.RequiresExplicitApprovalFor, "`, `") + "`"
+		}
+		cp := domain.HITLCheckpoint{
+			ID:          domain.NewID("hitl"),
+			RoomID:      rm.ID,
+			RunID:       st.runID,
+			StageExecID: stageExecID,
+			Title:       title,
+			QuestionMD:  qMD,
+			Options:     []string{"Approve", "Reject"},
+			Status:      domain.HITLWaiting,
+		}
+		_ = e.store.CreateHITLCheckpoint(ctx, &cp)
+		e.emitEvent(domain.SSEEvent{Type: "hitl.requested", RoomID: rm.ID, Payload: cp})
+		e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindHITL, "Approval Required",
+			fmt.Sprintf("Stage `%s` awaiting human approval (`POST /api/rooms/%s/decisions` or `/approve`).", title, rm.ID))
+		return domain.StageWaitingHITL, "", nil
+	}
+	return domain.StageSucceeded, "", nil
+}
+
+func (e *Engine) executeReviewLoop(ctx context.Context, st *execState, stage playbook.Stage, stageExecID string) error {
+	rm := st.getRoom()
+	pb := st.playbook
+	maxLoops := stage.MaxLoops
+	if maxLoops <= 0 {
+		maxLoops = 2
+	}
+
+	for loop := 1; loop <= maxLoops; loop++ {
+		arts := st.artifactsSnapshot()
+		targetArt := arts[stage.TargetArtifact]
+		revPrompt := fmt.Sprintf("Audit artifact `%s` (v%d) in isolated read-only mode.\nReport blocking issues via `ao_add_finding` with severities `MUST_FIX` or `HALLUCINATION`, or respond cleanly that checks pass.\n\n## Artifact Under Review\n%s",
+			stage.TargetArtifact, targetArt.Version, summarizeOutput(targetArt.ContentMD, "(no artifact text)"))
+
+		revStage := playbook.Stage{
+			ID:     fmt.Sprintf("%s_rev_%d", stage.ID, loop),
+			Kind:   "pod",
+			Title:  fmt.Sprintf("Isolated Cross-Model Review (loop %d/%d)", loop, maxLoops),
+			Role:   stage.ReviewerRole,
+			Prompt: revPrompt,
+			Pod: &playbook.PodConfig{
+				Mode:      domain.PodModeSingle,
+				Workspace: domain.AgyWorkspaceInherit,
+				Guardrails: domain.PodGuardrails{
+					ReadOnly:         true,
+					OnScopeViolation: domain.ScopeViolationRollbackAndFail,
+					TimeoutSec:       360,
+				},
+			},
+		}
+		_, err := e.executePodStage(ctx, st, revStage, stageExecID, stage.ReviewerRole, revPrompt, "", true /* neutralOnly */)
+		if err != nil {
+			return err
+		}
+
+		findings, _ := e.store.ListFindings(ctx, rm.ID)
+		if !debate.HasOpenBlockingFindings(findings, stage.TriggerLoopOnSeverities) {
+			return nil
+		}
+		if loop == maxLoops {
+			break
+		}
+
+		// Author revision Pod fixing open blocking findings
+		fixPrompt := fmt.Sprintf("Fix all open MUST_FIX / HALLUCINATION findings for `%s`:\n\n%s",
+			stage.TargetArtifact, debate.FormatFindingsPrompt(findings))
+		fixStage := playbook.Stage{
+			ID:               fmt.Sprintf("%s_fix_%d", stage.ID, loop),
+			Kind:             "pod",
+			Title:            fmt.Sprintf("Author Revision (loop %d/%d)", loop, maxLoops),
+			Role:             stage.AuthorRole,
+			ProducesArtifact: stage.TargetArtifact,
+			Prompt:           fixPrompt,
+			Pod: &playbook.PodConfig{
+				Mode:      domain.PodModeSingle,
+				Workspace: domain.AgyWorkspaceInherit,
+				Guardrails: domain.PodGuardrails{
+					ProtectedPaths:   []string{".env*", "*.pem", "*.key", "secrets*"},
+					OnScopeViolation: domain.ScopeViolationRollbackAndFail,
+					TimeoutSec:       480,
+				},
+			},
+		}
+		if _, err := e.executePodStage(ctx, st, fixStage, stageExecID, stage.AuthorRole, fixPrompt, "", false); err != nil {
+			return err
+		}
+	}
+	_ = pb
+	return nil
+}
+
+func (e *Engine) ensureRoleActor(ctx context.Context, slug string, r playbook.Role) string {
+	if e.store == nil || slug == "" {
+		return "act_sys_ao"
+	}
+	if existing, err := e.store.GetActorBySlug(ctx, slug); err == nil {
+		return existing.ID
+	}
+	a := domain.Actor{
+		ID:               domain.NewID("act"),
+		Kind:             domain.ActorAgent,
+		Slug:             slug,
+		DisplayName:      firstNonEmpty(r.Label, slug),
+		RuntimeProfileID: firstNonEmpty(r.Model, "agy"),
+	}
+	_ = e.store.UpsertActor(ctx, a)
+	return a.ID
+}
+
+func (e *Engine) postAgentMessage(ctx context.Context, roomID, runID, stageExecID, actorID, badge, kind, body string) {
+	if e.store == nil || strings.TrimSpace(body) == "" {
+		return
+	}
+	m := &domain.RoomMessage{
+		RoomID:      roomID,
+		RunID:       runID,
+		StageExecID: stageExecID,
+		MessageKind: kind,
+		ActorID:     actorID,
+		AuthorBadge: badge,
+		SummaryMD:   body,
+		CreatedVia:  "runtime",
+	}
+	_ = e.store.AddMessage(ctx, m)
+	e.emitEvent(domain.SSEEvent{Type: "room.message", RoomID: roomID, Payload: m})
+}
+
+func (e *Engine) postSystemMessage(ctx context.Context, roomID, runID, stageExecID, kind, badge, body string) {
+	actorID := "act_sys_ao"
+	if kind == domain.MsgKindGuardrail || kind == domain.MsgKindGateResult {
+		actorID = "act_sys_0"
+	}
+	e.postAgentMessage(ctx, roomID, runID, stageExecID, actorID, badge, kind, body)
+}
+
+func PrettyJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return string(b)
+}

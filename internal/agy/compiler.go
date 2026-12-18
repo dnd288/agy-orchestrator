@@ -1,0 +1,388 @@
+package agy
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"agy-orchestrator/internal/catalog"
+	"agy-orchestrator/internal/domain"
+	"agy-orchestrator/internal/guardrail"
+	"agy-orchestrator/internal/playbook"
+)
+
+type CompileOptions struct {
+	WorkDir         string
+	Room            domain.Room
+	Playbook        playbook.Playbook
+	Ticket          domain.PodTicket
+	Tasks           []playbook.ParallelTask
+	SharedContextMD string
+	SkillsDir       string
+	MCPURL          string
+}
+
+type CompiledPod struct {
+	ContractRulePath  string
+	WorkflowPath      string
+	SwarmBriefPath    string
+	CompiledAgents    []string
+	MirroredSkills    []string
+	EffectivePromptMD string
+	PodContractText   string
+}
+
+type Compiler struct{}
+
+func NewCompiler() *Compiler {
+	return &Compiler{}
+}
+
+// CompilePod writes dynamic Pod Contracts, missing skills/agents (git-excluded),
+// run_workflow Python scripts (for mode: workflow), or swarm briefs (for mode: swarm).
+func (c *Compiler) CompilePod(opts CompileOptions) (CompiledPod, error) {
+	if strings.TrimSpace(opts.WorkDir) == "" {
+		return CompiledPod{}, fmt.Errorf("CompilePod requires WorkDir")
+	}
+	var out CompiledPod
+	var excludePatterns []string
+	excludePatterns = append(excludePatterns, DefaultRuntimeExcludePatterns()...)
+
+	// 1. Render and write .agents/rules/ao-pod-contract.md
+	contractText := RenderPodContractMarkdown(opts)
+	out.PodContractText = contractText
+	rulePath := filepath.Join(opts.WorkDir, ".agents", "rules", "ao-pod-contract.md")
+	if err := os.MkdirAll(filepath.Dir(rulePath), 0o755); err != nil {
+		return out, fmt.Errorf("mkdir rules: %w", err)
+	}
+	if err := os.WriteFile(rulePath, []byte(contractText), 0o644); err != nil {
+		return out, fmt.Errorf("write ao-pod-contract.md: %w", err)
+	}
+	out.ContractRulePath = rulePath
+
+	// 2. Collect referenced roles & skills
+	roleSet := map[string]bool{}
+	if opts.Ticket.RoleID != "" {
+		roleSet[opts.Ticket.RoleID] = true
+	}
+	for _, wr := range opts.Ticket.WorkerRoles {
+		if wr != "" {
+			roleSet[wr] = true
+		}
+	}
+	for _, t := range opts.Tasks {
+		if t.Role != "" {
+			roleSet[t.Role] = true
+		}
+	}
+
+	skillSet := map[string]bool{"ao-pod-discipline": true}
+	switch opts.Ticket.Mode {
+	case domain.PodModeWorkflow:
+		skillSet["ao-workflow-orchestration"] = true
+	case domain.PodModeSwarm:
+		skillSet["ao-swarm-coordination"] = true
+	}
+
+	for rID := range roleSet {
+		role, ok := opts.Playbook.Roles[rID]
+		if !ok {
+			continue
+		}
+		for _, sk := range role.Skills {
+			if strings.TrimSpace(sk) != "" {
+				skillSet[strings.TrimSpace(sk)] = true
+			}
+		}
+
+		// Write dynamic .agents/agents/<role>/agent.md only if project does not already track one
+		agentPath := filepath.Join(opts.WorkDir, ".agents", "agents", rID, "agent.md")
+		if _, err := os.Stat(agentPath); os.IsNotExist(err) {
+			if err := os.MkdirAll(filepath.Dir(agentPath), 0o755); err != nil {
+				return out, err
+			}
+			content := RenderAgentMarkdown(rID, role)
+			if err := os.WriteFile(agentPath, []byte(content), 0o644); err != nil {
+				return out, fmt.Errorf("write agent %s: %w", rID, err)
+			}
+			out.CompiledAgents = append(out.CompiledAgents, rID)
+			excludePatterns = append(excludePatterns, fmt.Sprintf(".agents/agents/%s/", rID))
+		}
+	}
+
+	// 3. Mirror needed skills from global skillsDir or embedded catalog if not already present in workDir/.agents/skills/
+	for sk := range skillSet {
+		dst := filepath.Join(opts.WorkDir, ".agents", "skills", sk, "SKILL.md")
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		raw, found := resolveSkillContent(sk, opts.SkillsDir)
+		if !found {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return out, err
+		}
+		if err := os.WriteFile(dst, []byte(raw), 0o644); err != nil {
+			return out, err
+		}
+		out.MirroredSkills = append(out.MirroredSkills, sk)
+		excludePatterns = append(excludePatterns, fmt.Sprintf(".agents/skills/%s/", sk))
+	}
+
+	// 4. Shared Context copy for Pod
+	if strings.TrimSpace(opts.SharedContextMD) != "" {
+		scPath := filepath.Join(opts.WorkDir, ".ao", "runtime", "SHARED_CONTEXT.md")
+		if err := os.MkdirAll(filepath.Dir(scPath), 0o755); err == nil {
+			_ = os.WriteFile(scPath, []byte(opts.SharedContextMD), 0o644)
+		}
+	}
+
+	// 5. Generate workflow script or swarm brief depending on Pod mode
+	switch opts.Ticket.Mode {
+	case domain.PodModeWorkflow:
+		wfPath := filepath.Join(opts.WorkDir, ".ao", "workflows", safeSegment(opts.Ticket.StageID, "stage")+".py")
+		if err := os.MkdirAll(filepath.Dir(wfPath), 0o755); err != nil {
+			return out, err
+		}
+		if err := os.WriteFile(wfPath, []byte(RenderWorkflowPython(opts, contractText)), 0o644); err != nil {
+			return out, fmt.Errorf("write workflow script: %w", err)
+		}
+		out.WorkflowPath = wfPath
+	case domain.PodModeSwarm:
+		sbPath := filepath.Join(opts.WorkDir, ".ao", "swarm_brief.md")
+		if err := os.MkdirAll(filepath.Dir(sbPath), 0o755); err != nil {
+			return out, err
+		}
+		if err := os.WriteFile(sbPath, []byte(RenderSwarmBriefMarkdown(opts, contractText)), 0o644); err != nil {
+			return out, fmt.Errorf("write swarm_brief.md: %w", err)
+		}
+		out.SwarmBriefPath = sbPath
+	}
+
+	if isGitRepo(context.Background(), opts.WorkDir) {
+		_ = EnsureGitInfoExclude(opts.WorkDir, excludePatterns...)
+	}
+
+	out.EffectivePromptMD = RenderEffectivePrompt(opts, out)
+	return out, nil
+}
+
+func RenderPodContractMarkdown(opts CompileOptions) string {
+	g := opts.Ticket.Guardrails
+	var b strings.Builder
+	b.WriteString("# AO Pod Contract (Enforced by System 0)\n\n")
+	b.WriteString(fmt.Sprintf("- **Room ID:** `%s`\n", opts.Room.ID))
+	b.WriteString(fmt.Sprintf("- **Run ID:** `%s`\n", opts.Ticket.RunID))
+	b.WriteString(fmt.Sprintf("- **Pod Ticket:** `%s` (stage `%s`, role `%s`, mode `%s`, workspace `%s`)\n",
+		opts.Ticket.ID, opts.Ticket.StageID, opts.Ticket.RoleID, opts.Ticket.Mode, opts.Ticket.Workspace))
+	if g.ReadOnly {
+		b.WriteString("- **Permission Policy:** **STRICT READ-ONLY** (`--sandbox`, any repo mutation will be failed & rolled back)\n")
+	} else {
+		if len(g.AllowedPaths) > 0 {
+			b.WriteString("- **Allowed Write Paths:** `" + strings.Join(g.AllowedPaths, "`, `") + "`\n")
+		} else {
+			b.WriteString("- **Allowed Write Paths:** workspace files excluding protected paths\n")
+		}
+	}
+	if len(g.ProtectedPaths) > 0 {
+		b.WriteString("- **Protected Paths (FORBIDDEN):** `" + strings.Join(g.ProtectedPaths, "`, `") + "`\n")
+	}
+	b.WriteString(fmt.Sprintf("- **Scope Violation Action:** `%s`\n", firstNonEmptyStr(g.OnScopeViolation, domain.ScopeViolationRollbackAndFail)))
+	if g.TimeoutSec > 0 || g.MaxTurns > 0 || g.MaxSubagents > 0 || g.MaxTokens > 0 || g.MaxCostUSD > 0 {
+		b.WriteString(fmt.Sprintf("- **Hard Budget Caps:** timeout=%ds, max_turns=%d, max_subagents=%d, max_tokens=%d, max_cost=$%.2f\n",
+			g.TimeoutSec, g.MaxTurns, g.MaxSubagents, g.MaxTokens, g.MaxCostUSD))
+	}
+	if len(g.VerifyCommands) > 0 {
+		b.WriteString("- **System 0 Zero-Trust Verify Commands (re-run on HEAD after exit):**\n")
+		for _, c := range g.VerifyCommands {
+			b.WriteString(fmt.Sprintf("  - `%s`\n", c))
+		}
+	}
+	if opts.MCPURL != "" {
+		b.WriteString(fmt.Sprintf("\n## AO Governance MCP Tools (`ao` at `%s`)\n", opts.MCPURL))
+	} else {
+		b.WriteString("\n## AO Governance MCP Tools (`ao`)\n")
+	}
+	b.WriteString("- Always pass `room_id: \"" + opts.Room.ID + "\"` and `run_id: \"" + opts.Ticket.RunID + "\"` when calling:\n")
+	b.WriteString("  - `ao_write_artifact` (persist deliverables), `ao_add_finding` (cross-model critiques), `ao_run_gate` (0-token checks), `ao_request_hitl` (human sign-off), `ao_poll_steer` (check live human steer notes).\n")
+	b.WriteString("- **Anti-Fluff Rule:** Never emit synthetic `[ev:...]` tokens. Cite exact file paths, line numbers, git commits, and verified command outputs.\n")
+	return b.String()
+}
+
+func RenderAgentMarkdown(roleID string, r playbook.Role) string {
+	var b strings.Builder
+	b.WriteString("---\n")
+	b.WriteString(fmt.Sprintf("name: %s\n", roleID))
+	desc := strings.TrimSpace(r.Label)
+	if desc == "" {
+		desc = roleID
+	}
+	b.WriteString(fmt.Sprintf("description: %s (%s)\n", desc, r.Mention))
+	b.WriteString("subagent: true\n")
+	if strings.TrimSpace(r.Model) != "" {
+		b.WriteString(fmt.Sprintf("model: %s\n", strings.TrimSpace(r.Model)))
+	}
+	b.WriteString(fmt.Sprintf("commandExecutionPolicy: %s\n", guardrail.CommandExecutionPolicy(r.ReadOnly)))
+	if len(r.Skills) > 0 {
+		b.WriteString("skills:\n")
+		for _, sk := range r.Skills {
+			b.WriteString(fmt.Sprintf("  - //skills/%s\n", sk))
+		}
+	}
+	b.WriteString("---\n\n# System Prompt\n\n")
+	if strings.TrimSpace(r.Soul) != "" {
+		b.WriteString(strings.TrimSpace(r.Soul) + "\n")
+	} else {
+		b.WriteString(fmt.Sprintf("You are %s (%s) inside an ao-governed Pod.\n", desc, r.Mention))
+	}
+	return b.String()
+}
+
+func RenderWorkflowPython(opts CompileOptions, contractText string) string {
+	ws := opts.Ticket.Workspace
+	if ws == "" {
+		ws = domain.AgyWorkspaceShare
+	}
+	schemaLiteral := `{"type":"object","properties":{"summary":{"type":"string"},"changed_files":{"type":"array","items":{"type":"string"}}},"required":["summary"]}`
+
+	var b strings.Builder
+	b.WriteString("# Auto-generated bounded Antigravity workflow script by agy-orchestrator (ao)\n")
+	b.WriteString(fmt.Sprintf("POD_CONTRACT = %q\n\n", contractText))
+	b.WriteString(fmt.Sprintf("RESULT_SCHEMA = %s\n\n", schemaLiteral))
+	b.WriteString(fmt.Sprintf("phase(%q)\n", firstNonEmptyStr(opts.Ticket.StageID, "pod_workflow")))
+
+	if len(opts.Tasks) > 0 {
+		b.WriteString("tasks = [\n")
+		for _, t := range opts.Tasks {
+			tier := mapModelToWorkflowTier(opts.Playbook.Roles[t.Role].Model)
+			b.WriteString(fmt.Sprintf("    {\"role\": %q, \"tier\": %q, \"prompt\": %q},\n", t.Role, tier, t.Prompt))
+		}
+		b.WriteString("]\n")
+		b.WriteString(fmt.Sprintf(
+			"results = await parallel(tasks, lambda t: agent(\n"+
+				"    prompt=f\"{POD_CONTRACT}\\n\\nRole: @{t['role']}\\nTask:\\n{t['prompt']}\",\n"+
+				"    type_name=t[\"role\"],\n"+
+				"    role=t[\"role\"],\n"+
+				"    workspace=%q,\n"+
+				"    model=t[\"tier\"],\n"+
+				"    schema=RESULT_SCHEMA,\n"+
+				"))\n", ws))
+	} else if len(opts.Ticket.WorkerRoles) > 0 {
+		b.WriteString("workers = [\n")
+		for _, wr := range opts.Ticket.WorkerRoles {
+			tier := mapModelToWorkflowTier(opts.Playbook.Roles[wr].Model)
+			b.WriteString(fmt.Sprintf("    {\"role\": %q, \"tier\": %q},\n", wr, tier))
+		}
+		b.WriteString("]\n")
+		b.WriteString(fmt.Sprintf(
+			"results = await parallel(workers, lambda w: agent(\n"+
+				"    prompt=f\"{POD_CONTRACT}\\n\\nSub-role: @{w['role']}\\nRoom Goal:\\n\" + %q,\n"+
+				"    type_name=w[\"role\"],\n"+
+				"    role=w[\"role\"],\n"+
+				"    workspace=%q,\n"+
+				"    model=w[\"tier\"],\n"+
+				"    schema=RESULT_SCHEMA,\n"+
+				"))\n", opts.Ticket.Prompt, ws))
+	} else {
+		b.WriteString(fmt.Sprintf("res = await agent(prompt=POD_CONTRACT + \"\\n\\n\" + %q, type_name=%q, workspace=%q, schema=RESULT_SCHEMA)\n",
+			opts.Ticket.Prompt, firstNonEmptyStr(opts.Ticket.RoleID, "self"), ws))
+		b.WriteString("results = [res]\n")
+	}
+	b.WriteString("log(f\"Completed {len(results)} workflow agent(s)\")\n")
+	b.WriteString("results\n")
+	return b.String()
+}
+
+func RenderSwarmBriefMarkdown(opts CompileOptions, contractText string) string {
+	ws := opts.Ticket.Workspace
+	if ws == "" {
+		ws = domain.AgyWorkspaceBranch
+	}
+	var b strings.Builder
+	b.WriteString("# AO Bounded Swarm Brief\n\n")
+	b.WriteString("IMPORTANT: Antigravity swarm workers do NOT inherit `.agents/rules/`. Include the verbatim Pod Contract below inside every `swarm(action=\"add\", brief=...)` call.\n\n")
+	b.WriteString(fmt.Sprintf("- Recommended `workspace` for coding workers: `%s`\n", ws))
+	b.WriteString("- Land/merge worker edits BEFORE calling `swarm(action=\"kill\", name=...)`.\n\n")
+	if len(opts.Ticket.WorkerRoles) > 0 {
+		b.WriteString("## Allowed Workers & Model Pinning\n")
+		for _, wr := range opts.Ticket.WorkerRoles {
+			role := opts.Playbook.Roles[wr]
+			b.WriteString(fmt.Sprintf("- `%s` (`%s`): model `%s`", wr, role.Mention, firstNonEmptyStr(role.Model, "inherit")))
+			if len(role.Skills) > 0 {
+				b.WriteString(" | skills: " + strings.Join(role.Skills, ", "))
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("## Verbatim Contract to Embed in Worker Briefs\n```markdown\n")
+	b.WriteString(strings.TrimSpace(contractText) + "\n```\n")
+	return b.String()
+}
+
+func RenderEffectivePrompt(opts CompileOptions, compiled CompiledPod) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(compiled.PodContractText))
+	if strings.TrimSpace(opts.SharedContextMD) != "" {
+		b.WriteString("\n\n---\n## Shared Context\n")
+		b.WriteString(strings.TrimSpace(opts.SharedContextMD))
+	}
+	switch opts.Ticket.Mode {
+	case domain.PodModeWorkflow:
+		if compiled.WorkflowPath != "" {
+			b.WriteString(fmt.Sprintf("\n\n---\n## Workflow Pod Instructions (`mode: workflow`)\nExecute or adapt the bounded script at `%s` using `run_workflow(ScriptPath=%q, Description=...)`, review/integrate results, verify checks, and persist your deliverable artifact via `ao_write_artifact`.", compiled.WorkflowPath, compiled.WorkflowPath))
+		}
+	case domain.PodModeSwarm:
+		if compiled.SwarmBriefPath != "" {
+			b.WriteString(fmt.Sprintf("\n\n---\n## Swarm Pod Instructions (`mode: swarm`)\nRead `%s`, fan out bounded workers via `swarm`, embed the verbatim contract in every brief, merge/land verified changes before killing workers, and persist your deliverable artifact via `ao_write_artifact`.", compiled.SwarmBriefPath))
+		}
+	case domain.PodModeSubagent:
+		if len(opts.Ticket.WorkerRoles) > 0 {
+			b.WriteString(fmt.Sprintf("\n\n---\n## Subagent Pod Instructions (`mode: subagent`)\nDelegate focused tasks cleanly via `invoke_subagent` to compiled roles (%s), verify checks, and persist deliverables via `ao_write_artifact`.", strings.Join(opts.Ticket.WorkerRoles, ", ")))
+		}
+	}
+	b.WriteString("\n\n---\n## Assigned Task\n")
+	b.WriteString(strings.TrimSpace(opts.Ticket.Prompt))
+	b.WriteByte('\n')
+	return b.String()
+}
+
+func mapModelToWorkflowTier(model string) string {
+	low := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.Contains(low, "hydrogen-low"):
+		return "flash_lite"
+	case strings.Contains(low, "hydrogen") || strings.Contains(low, "carbon"):
+		return "flash"
+	case low == "":
+		return "inherit"
+	default:
+		return "pro"
+	}
+}
+
+func resolveSkillContent(skillName, skillsDir string) (string, bool) {
+	if strings.TrimSpace(skillsDir) != "" {
+		for _, cand := range []string{
+			filepath.Join(skillsDir, skillName, "SKILL.md"),
+			filepath.Join(skillsDir, "core", skillName, "SKILL.md"),
+			filepath.Join(skillsDir, "meta", skillName, "SKILL.md"),
+		} {
+			if raw, err := os.ReadFile(cand); err == nil {
+				return string(raw), true
+			}
+		}
+	}
+	for _, rel := range []string{
+		"skills/core/" + skillName + "/SKILL.md",
+		"skills/meta/" + skillName + "/SKILL.md",
+	} {
+		if txt, err := catalog.ReadText(rel); err == nil {
+			return txt, true
+		}
+	}
+	return "", false
+}
