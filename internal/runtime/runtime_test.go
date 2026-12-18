@@ -311,3 +311,136 @@ fi
 		t.Fatalf("expected PlaybookSeed/internal builder rationale excluded from neutral reviewer context")
 	}
 }
+
+func TestAutonomousMultiSliceBackwardLoopAndCap(t *testing.T) {
+	runLoopTest := func(t *testing.T, initialSlices int, maxLoops int, wantVersions int, expectUncheckedRemain bool) {
+		t.Helper()
+		repoDir := initRuntimeRepo(t)
+		tmp := t.TempDir()
+		mockBin := filepath.Join(tmp, "mock-agy")
+		script := `#!/usr/bin/env bash
+set -euo pipefail
+payload=""
+if [[ "$*" == *"--input-format"* ]]; then
+  IFS= read -r payload || true
+else
+  payload="$*"
+fi
+if [ ! -f ROADMAP.md ]; then
+  : > ROADMAP.md
+  for i in $(seq 1 ` + fmtInt(initialSlices) + `); do
+    echo "- [ ] Slice $i" >> ROADMAP.md
+  done
+fi
+echo '{"event":"init","conversation_id":"conv-loop-'$RANDOM'","init":{"model":"gemini-4-neon-high"}}'
+if grep -q "build_slice" .agents/rules/ao-pod-contract.md 2>/dev/null; then
+  python3 -c '
+p = "ROADMAP.md"
+s = open(p).read()
+open(p, "w").write(s.replace("- [ ]", "- [x]", 1))
+'
+  echo '{"event":"result","result":{"conversation_id":"conv-loop-build","status":"SUCCESS","response":"Built and checked off one slice."}}'
+elif grep -q "final_report" .agents/rules/ao-pod-contract.md 2>/dev/null; then
+  echo '{"event":"result","result":{"conversation_id":"conv-loop-final","status":"SUCCESS","response":"Final delivery report ready."}}'
+else
+  echo '{"event":"result","result":{"conversation_id":"conv-loop-plan","status":"SUCCESS","response":"Planned next unchecked slice."}}'
+fi
+`
+		if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		st, err := store.Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		pb := playbook.Playbook{
+			APIVersion:    "ao/v1",
+			ID:            "auto-loop-pb",
+			Name:          "Autonomous Loop PB",
+			WorkspaceMode: domain.WorkspaceProjectDir,
+			Roles: map[string]playbook.Role{
+				"planner": {Label: "Planner", Mention: "@planner", Model: "gemini-4-carbon-high"},
+				"builder": {Label: "Builder", Mention: "@builder", Model: "gemini-4-neon-high"},
+			},
+			Stages: []playbook.Stage{
+				{
+					ID: "plan_slice", Kind: "pod", Role: "planner",
+					Pod: &playbook.PodConfig{Mode: domain.PodModeSingle, Guardrails: domain.PodGuardrails{AllowedPaths: []string{"ROADMAP.md"}}},
+					Prompt: "Plan next slice",
+				},
+				{
+					ID: "build_slice", Kind: "pod", DependsOn: []string{"plan_slice"}, Role: "builder", ProducesArtifact: "slice_dossier",
+					Pod: &playbook.PodConfig{Mode: domain.PodModeSingle, Guardrails: domain.PodGuardrails{AllowedPaths: []string{"ROADMAP.md"}}},
+					Prompt: "Build slice",
+				},
+				{
+					ID: "more_slices_gate", Kind: "command_gate", DependsOn: []string{"build_slice"},
+					Cmd: "grep -q '^- \\[ \\]' ROADMAP.md", MaxLoops: maxLoops, OnPass: "plan_slice", OnFail: "final_report",
+				},
+				{
+					ID: "final_report", Kind: "pod", DependsOn: []string{"more_slices_gate"}, Role: "planner", ProducesArtifact: "final_report",
+					Pod: &playbook.PodConfig{Mode: domain.PodModeSingle, Guardrails: domain.PodGuardrails{ReadOnly: true}},
+					Prompt: "Compile final report",
+				},
+			},
+		}
+		playbook.NormalizeDefaults(&pb)
+
+		eng := NewEngine(EngineOpts{
+			Store:     st,
+			Config:    &config.Config{DataDir: tmp, AgyBinary: mockBin},
+			Playbooks: map[string]playbook.Playbook{pb.ID: pb},
+		})
+		rm := domain.Room{PlaybookID: pb.ID, Title: "Loop Room", WorkspaceMode: domain.WorkspaceProjectDir, RepoPath: repoDir}
+		_ = st.CreateRoom(context.Background(), &rm)
+		run, err := eng.StartRun(context.Background(), rm.ID, domain.TriggerInitialDAG, "run")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			r, _ := st.GetRun(context.Background(), run.ID)
+			if r.Status == domain.RunCompleted || r.Status == domain.RunFailed {
+				if r.Status != domain.RunCompleted {
+					t.Fatalf("expected COMPLETED, got %s", r.Status)
+				}
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+
+		detail, _ := st.GetRoomDetail(context.Background(), rm.ID)
+		dossierCount := 0
+		finalCount := 0
+		for _, a := range detail.Artifacts {
+			if a.ArtifactKey == "slice_dossier" {
+				dossierCount++
+			}
+			if a.ArtifactKey == "final_report" {
+				finalCount++
+			}
+		}
+		if dossierCount != wantVersions || finalCount != 1 {
+			t.Fatalf("expected %d slice_dossier versions & 1 final_report, got dossier=%d final=%d", wantVersions, dossierCount, finalCount)
+		}
+		rmBytes, _ := os.ReadFile(filepath.Join(repoDir, "ROADMAP.md"))
+		hasUnchecked := strings.Contains(string(rmBytes), "- [ ]")
+		if hasUnchecked != expectUncheckedRemain {
+			t.Fatalf("ROADMAP.md unchecked mismatch (want=%v, got=%v):\n%s", expectUncheckedRemain, hasUnchecked, string(rmBytes))
+		}
+	}
+
+	t.Run("exits_cleanly_when_all_slices_done", func(t *testing.T) {
+		runLoopTest(t, 2, 5, 2, false)
+	})
+	t.Run("respects_max_loops_cap", func(t *testing.T) {
+		runLoopTest(t, 4, 1, 2, true)
+	})
+}
+
+func fmtInt(v int) string {
+	return string(rune('0' + v))
+}

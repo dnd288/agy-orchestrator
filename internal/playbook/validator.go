@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	MaxAllowedLoops          = 3
+	MaxAllowedLoops          = 25
 	MaxSupervisorTurns       = 10
 	MaxSupervisorDelegations = 24
 	MaxSupervisorParallel    = 8

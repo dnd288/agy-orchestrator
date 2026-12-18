@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -224,8 +226,12 @@ func (e *Engine) runSinglePodAttempt(
 
 	agentFlag := ""
 	if !strings.EqualFold(e.cfg.AgyBinary, "") {
-		// Pass compiled --agent only if agent.md is compiled cleanly in workDir
-		agentFlag = roleID
+		// Pass --agent only when registered in host ~/.gemini/config/agents/ (agy rejects workspace-only agents)
+		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+			if _, serr := os.Stat(filepath.Join(home, ".gemini", "config", "agents", roleID, "agent.md")); serr == nil {
+				agentFlag = roleID
+			}
+		}
 	}
 
 	podStarted := time.Now()
@@ -423,10 +429,11 @@ func (e *Engine) runSinglePodAttempt(
 		}(),
 	}, nil)
 
-	// Persist artifact fallback if Pod produced text and didn't already write target artifact via MCP
+	// Persist artifact fallback if Pod produced text and didn't already write target artifact during THIS Pod execution
 	if allPassed && strings.TrimSpace(stage.ProducesArtifact) != "" && strings.TrimSpace(podRes.RawOutput) != "" {
 		existingArt, aerr := e.store.GetLatestArtifact(ctx, rm.ID, stage.ProducesArtifact)
-		if aerr != nil || existingArt.RunID != st.runID {
+		writtenBeforeThisPod := aerr != nil || existingArt.RunID != st.runID || timestampBefore(existingArt.CreatedAt, podStarted)
+		if writtenBeforeThisPod {
 			art := &domain.Artifact{
 				RoomID:          rm.ID,
 				RunID:           st.runID,
@@ -477,4 +484,12 @@ func (e *Engine) mcpURL() string {
 		return ""
 	}
 	return e.cfg.MCPURL()
+}
+
+func timestampBefore(rfc3339Str string, t time.Time) bool {
+	parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rfc3339Str))
+	if err != nil {
+		return true
+	}
+	return parsed.Before(t)
 }

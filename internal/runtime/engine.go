@@ -373,25 +373,27 @@ func (e *Engine) CancelRun(ctx context.Context, roomID, runID string) error {
 }
 
 type execState struct {
-	mu        sync.RWMutex
-	room      domain.Room
-	playbook  playbook.Playbook
-	runID     string
-	cursor    domain.ResumeCursor
-	artifacts map[string]domain.Artifact
-	completed map[string]bool
-	skipped   map[string]bool
+	mu         sync.RWMutex
+	room       domain.Room
+	playbook   playbook.Playbook
+	runID      string
+	cursor     domain.ResumeCursor
+	artifacts  map[string]domain.Artifact
+	completed  map[string]bool
+	skipped    map[string]bool
+	jumpCounts map[string]int
 }
 
 func newExecState(rm domain.Room, pb playbook.Playbook, run domain.Run, existing []domain.Artifact) *execState {
 	st := &execState{
-		room:      rm,
-		playbook:  pb,
-		runID:     run.ID,
-		cursor:    run.ResumeCursor,
-		artifacts: map[string]domain.Artifact{},
-		completed: map[string]bool{},
-		skipped:   map[string]bool{},
+		room:       rm,
+		playbook:   pb,
+		runID:      run.ID,
+		cursor:     run.ResumeCursor,
+		artifacts:  map[string]domain.Artifact{},
+		completed:  map[string]bool{},
+		skipped:    map[string]bool{},
+		jumpCounts: map[string]int{},
 	}
 	for _, a := range existing {
 		st.artifacts[a.ArtifactKey] = a
@@ -413,6 +415,49 @@ func (st *execState) markCompleted(id string) {
 	}
 	st.mu.Unlock()
 }
+func (st *execState) resetStageRange(stages []playbook.Stage, fromIdx, toIdx int) int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if fromIdx < 0 {
+		fromIdx = 0
+	}
+	if toIdx >= len(stages) {
+		toIdx = len(stages) - 1
+	}
+	resetCount := 0
+	for k := fromIdx; k <= toIdx; k++ {
+		id := stages[k].ID
+		if st.completed[id] || st.skipped[id] {
+			delete(st.completed, id)
+			delete(st.skipped, id)
+			resetCount++
+		}
+	}
+	rebuilt := make([]string, 0, len(st.cursor.CompletedNodes))
+	for _, cid := range st.cursor.CompletedNodes {
+		if st.completed[cid] {
+			rebuilt = append(rebuilt, cid)
+		}
+	}
+	st.cursor.CompletedNodes = rebuilt
+	return resetCount
+}
+
+func (st *execState) markSkipped(id string) {
+	st.mu.Lock()
+	st.skipped[id] = true
+	st.mu.Unlock()
+}
+
+func stageIndexByID(stages []playbook.Stage, id string) int {
+	for i := range stages {
+		if stages[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
 func (st *execState) setArtifact(a domain.Artifact) { st.mu.Lock(); st.artifacts[a.ArtifactKey] = a; st.mu.Unlock() }
 func (st *execState) artifactsSnapshot() map[string]domain.Artifact {
 	st.mu.RLock()
@@ -495,12 +540,37 @@ func (e *Engine) executeDAG(ctx context.Context, rm domain.Room, pb playbook.Pla
 		e.emitEvent(domain.SSEEvent{Type: "stage.finished", RoomID: rm.ID, Payload: stageExec})
 
 		if jumpStage != "" {
-			// Reset target jump stage if jumping backward (e.g. command_gate on_fail retry)
-			st.mu.Lock()
-			if st.completed[jumpStage] {
-				delete(st.completed, jumpStage)
+			curIdx := stageIndexByID(pb.Stages, nextStage.ID)
+			targetIdx := stageIndexByID(pb.Stages, jumpStage)
+			if targetIdx >= 0 && curIdx >= 0 && targetIdx <= curIdx {
+				capLoops := nextStage.MaxLoops
+				if capLoops <= 0 {
+					capLoops = 5
+				}
+				jumpKey := nextStage.ID + "->" + jumpStage
+				st.mu.Lock()
+				used := st.jumpCounts[jumpKey]
+				didJump := false
+				if used < capLoops {
+					used++
+					st.jumpCounts[jumpKey] = used
+					st.cursor.OuterLoop = used
+					didJump = true
+				}
+				st.mu.Unlock()
+				if didJump {
+					resetCnt := st.resetStageRange(pb.Stages, targetIdx, curIdx)
+					e.postSystemMessage(ctx, rm.ID, run.ID, stageExec.ID, domain.MsgKindSystem, "Autonomous Loop",
+						fmt.Sprintf("Autonomous loop iteration %d/%d: jumping back from `%s` to `%s` (reset %d stage(s)).", used, capLoops, nextStage.ID, jumpStage, resetCnt))
+				} else {
+					e.postSystemMessage(ctx, rm.ID, run.ID, stageExec.ID, domain.MsgKindSystem, "Loop Cap Reached",
+						fmt.Sprintf("Autonomous loop cap reached (%d/%d) at `%s`; proceeding to finalization.", capLoops, capLoops, nextStage.ID))
+				}
+			} else if targetIdx > curIdx+1 && curIdx >= 0 {
+				for k := curIdx + 1; k < targetIdx; k++ {
+					st.markSkipped(pb.Stages[k].ID)
+				}
 			}
-			st.mu.Unlock()
 		}
 	}
 
@@ -594,6 +664,24 @@ func (e *Engine) runStage(ctx context.Context, st *execState, stage playbook.Sta
 
 	case "review_loop":
 		return domain.StageSucceeded, "", e.executeReviewLoop(ctx, st, stage, stageExecID)
+
+	case "loop_group":
+		maxLoops := stage.MaxLoops
+		if maxLoops <= 0 {
+			maxLoops = 3
+		}
+		for iter := 1; iter <= maxLoops; iter++ {
+			for _, sub := range stage.Stages {
+				subStatus, _, subErr := e.runStage(ctx, st, sub, stageExecID)
+				if subErr != nil {
+					return domain.StageFailed, "", subErr
+				}
+				if subStatus == domain.StageWaitingHITL {
+					return domain.StageWaitingHITL, "", nil
+				}
+			}
+		}
+		return domain.StageSucceeded, "", nil
 
 	case "hitl_gate":
 		title := firstNonEmpty(stage.Title, stage.ID)

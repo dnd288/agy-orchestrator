@@ -173,6 +173,7 @@ func (c *Compiler) CompilePod(opts CompileOptions) (CompiledPod, error) {
 func RenderPodContractMarkdown(opts CompileOptions) string {
 	g := opts.Ticket.Guardrails
 	var b strings.Builder
+	b.WriteString("---\ntrigger: always_on\n---\n\n")
 	b.WriteString("# AO Pod Contract (Enforced by System 0)\n\n")
 	b.WriteString(fmt.Sprintf("- **Room ID:** `%s`\n", opts.Room.ID))
 	b.WriteString(fmt.Sprintf("- **Run ID:** `%s`\n", opts.Ticket.RunID))
@@ -221,6 +222,7 @@ func RenderAgentMarkdown(roleID string, r playbook.Role) string {
 		desc = roleID
 	}
 	b.WriteString(fmt.Sprintf("description: %s (%s)\n", desc, r.Mention))
+	b.WriteString("mainAgent: true\n")
 	b.WriteString("subagent: true\n")
 	if strings.TrimSpace(r.Model) != "" {
 		b.WriteString(fmt.Sprintf("model: %s\n", strings.TrimSpace(r.Model)))
@@ -257,14 +259,23 @@ func RenderWorkflowPython(opts CompileOptions, contractText string) string {
 	if len(opts.Tasks) > 0 {
 		b.WriteString("tasks = [\n")
 		for _, t := range opts.Tasks {
-			tier := mapModelToWorkflowTier(opts.Playbook.Roles[t.Role].Model)
-			b.WriteString(fmt.Sprintf("    {\"role\": %q, \"tier\": %q, \"prompt\": %q},\n", t.Role, tier, t.Prompt))
+			wRole := opts.Playbook.Roles[t.Role]
+			tier := mapModelToWorkflowTier(wRole.Model)
+			typeName := "self"
+			if wRole.ReadOnly {
+				typeName = "research"
+			}
+			fullPrompt := t.Prompt
+			if strings.TrimSpace(wRole.Soul) != "" {
+				fullPrompt = "[Role Persona: " + strings.TrimSpace(wRole.Label) + " (" + wRole.Mention + ")]\n" + strings.TrimSpace(wRole.Soul) + "\n\n" + t.Prompt
+			}
+			b.WriteString(fmt.Sprintf("    {\"role\": %q, \"type_name\": %q, \"tier\": %q, \"prompt\": %q},\n", t.Role, typeName, tier, fullPrompt))
 		}
 		b.WriteString("]\n")
 		b.WriteString(fmt.Sprintf(
 			"results = await parallel(tasks, lambda t: agent(\n"+
 				"    prompt=f\"{POD_CONTRACT}\\n\\nRole: @{t['role']}\\nTask:\\n{t['prompt']}\",\n"+
-				"    type_name=t[\"role\"],\n"+
+				"    type_name=t[\"type_name\"],\n"+
 				"    role=t[\"role\"],\n"+
 				"    workspace=%q,\n"+
 				"    model=t[\"tier\"],\n"+
@@ -273,22 +284,36 @@ func RenderWorkflowPython(opts CompileOptions, contractText string) string {
 	} else if len(opts.Ticket.WorkerRoles) > 0 {
 		b.WriteString("workers = [\n")
 		for _, wr := range opts.Ticket.WorkerRoles {
-			tier := mapModelToWorkflowTier(opts.Playbook.Roles[wr].Model)
-			b.WriteString(fmt.Sprintf("    {\"role\": %q, \"tier\": %q},\n", wr, tier))
+			wRole := opts.Playbook.Roles[wr]
+			tier := mapModelToWorkflowTier(wRole.Model)
+			typeName := "self"
+			if wRole.ReadOnly {
+				typeName = "research"
+			}
+			persona := strings.TrimSpace(wRole.Soul)
+			if persona != "" {
+				persona = "[Role Persona: " + strings.TrimSpace(wRole.Label) + " (" + wRole.Mention + ")]\n" + persona
+			}
+			b.WriteString(fmt.Sprintf("    {\"role\": %q, \"type_name\": %q, \"tier\": %q, \"persona\": %q},\n", wr, typeName, tier, persona))
 		}
 		b.WriteString("]\n")
 		b.WriteString(fmt.Sprintf(
 			"results = await parallel(workers, lambda w: agent(\n"+
-				"    prompt=f\"{POD_CONTRACT}\\n\\nSub-role: @{w['role']}\\nRoom Goal:\\n\" + %q,\n"+
-				"    type_name=w[\"role\"],\n"+
+				"    prompt=f\"{POD_CONTRACT}\\n\\nSub-role: @{w['role']}\\n{w['persona']}\\n\\nRoom Goal:\\n\" + %q,\n"+
+				"    type_name=w[\"type_name\"],\n"+
 				"    role=w[\"role\"],\n"+
 				"    workspace=%q,\n"+
 				"    model=w[\"tier\"],\n"+
 				"    schema=RESULT_SCHEMA,\n"+
 				"))\n", opts.Ticket.Prompt, ws))
 	} else {
+		activeRole := opts.Playbook.Roles[opts.Ticket.RoleID]
+		typeName := "self"
+		if activeRole.ReadOnly {
+			typeName = "research"
+		}
 		b.WriteString(fmt.Sprintf("res = await agent(prompt=POD_CONTRACT + \"\\n\\n\" + %q, type_name=%q, workspace=%q, schema=RESULT_SCHEMA)\n",
-			opts.Ticket.Prompt, firstNonEmptyStr(opts.Ticket.RoleID, "self"), ws))
+			opts.Ticket.Prompt, typeName, ws))
 		b.WriteString("results = [res]\n")
 	}
 	b.WriteString("log(f\"Completed {len(results)} workflow agent(s)\")\n")
@@ -326,6 +351,19 @@ func RenderSwarmBriefMarkdown(opts CompileOptions, contractText string) string {
 func RenderEffectivePrompt(opts CompileOptions, compiled CompiledPod) string {
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(compiled.PodContractText))
+	if role, ok := opts.Playbook.Roles[opts.Ticket.RoleID]; ok {
+		b.WriteString("\n\n---\n## Active Role Identity\n")
+		b.WriteString(fmt.Sprintf("- **Role:** %s (%s)\n", firstNonEmptyStr(role.Label, opts.Ticket.RoleID), role.Mention))
+		if role.Archetype != "" {
+			b.WriteString(fmt.Sprintf("- **Archetype:** `%s`\n", role.Archetype))
+		}
+		if len(role.Skills) > 0 {
+			b.WriteString("- **Attached Skills (under `.agents/skills/` or host):** `" + strings.Join(role.Skills, "`, `") + "`\n")
+		}
+		if strings.TrimSpace(role.Soul) != "" {
+			b.WriteString("\n" + strings.TrimSpace(role.Soul))
+		}
+	}
 	if strings.TrimSpace(opts.SharedContextMD) != "" {
 		b.WriteString("\n\n---\n## Shared Context\n")
 		b.WriteString(strings.TrimSpace(opts.SharedContextMD))
