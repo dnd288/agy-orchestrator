@@ -12,17 +12,38 @@
 
 ---
 
-## Why `ao`?
+## The System 0-1-2 Philosophy
 
-- **Zero-Key First, Optional Turbo**: Works out of the box using your authenticated `agy` CLI (`~/.gemini/antigravity-cli/`). System 1 routing defaults to `agy_decision` and System 2 defaults to `gemini-4-hydrogen-low`. Adding `TYPESAFE_JEV_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY` automatically upgrades gates and orchestration to direct streaming APIs.
-- **4-Layer Hard Guardrails**: Every Pod runs inside deterministic System 0 constraints:
-  1. **Scope Guard** (`allowed_paths`, `protected_paths`, post-Pod diff across uncommitted files and committed `HEAD` changes, plus automatic rollback on violation).
-  2. **Permission Isolation** (`--sandbox` + `commandExecutionPolicy: sandbox` for read-only Pods, plus destructive command blocking).
-  3. **Hard Budget** (`timeout_sec`, `max_turns`, `max_subagents`, `max_tokens`, `max_cost_usd` with instant process-group kill).
-  4. **Zero-Trust Verify** (System 0 independently re-runs `verify_commands` on `HEAD` and checks clean git state if configured).
-- **Isolated Cross-Model Review (`neutral_md`)**: `@pm` curates `SHARED_CONTEXT` and strips author progress timelines into `neutral_md` so isolated `review_loop` critics (e.g., Claude Sonnet/Opus) inspect diffs and artifacts without builder framing bias.
-- **Hybrid HITL (`45s` Short-Wait + Auto-Resume)**: `ao_request_hitl` waits up to `55s` (default `45s`) inline for quick approvals, or suspends cleanly as `WAITING_HITL` before MCP's ~60s timeout and wakes the exact `agy --resume <conversationId>` session when you approve in the Web UI.
-- **Dual Observability & Live Stdin Steer**: Combines structured MCP tool events with `stream-json` parsing and recursive `transcript.jsonl` tailing (parent + child subagent/swarm conversations), plus real-time steering injected straight into `--input-format stream-json` stdin.
+Raw autonomous agent loops fail predictably when probabilistic reasoning is mixed with deterministic governance: an agent trusted to check its own scope, judge its own tests, and pace its own retries will eventually drift out of bounds, rationalize failing checks, or burn frontier tokens on routine control flow.
+
+`ao` separates multi-agent orchestration into **three distinct cognitive tiers**, inspired by Kahneman's System 1 / System 2 model extended with a deterministic **System 0**:
+
+| Tier | Nature | Core Principle | What Runs Here in `ao` |
+| :--- | :--- | :--- | :--- |
+| **System 0** | **Deterministic Physics (`0` tokens)** | *Never spend LLM tokens—or rely on prompt compliance—for invariants that code can prove and enforce.* | 4-Layer Hard Guardrails (**Scope Guard** diff & rollback across uncommitted + `HEAD` commits, **Permission Isolation** `--sandbox` & destructive command blocklist, **Budget Tracker** with PGID `SIGKILL`, **Zero-Trust Verify** on `HEAD`), plus standalone `command_gate` checks. |
+| **System 1** | **Fast Structured Triage (Reflexes)** | *Don't wake a frontier reasoning loop just to classify pass/fail, pick single vs parallel execution, or route a routine retry.* | `decision_gate` & `supervisor` `intake_triage` evaluating crisp `noul` / `choice` / `score` schemas via zero-key `agy_decision` (`gemini-4-hydrogen-low --json-schema`) or optional sub-second Turbo APIs (`TYPESAFE_JEV_API_KEY`, `GEMINI_API_KEY`). |
+| **System 2** | **Deliberate Reasoning & Audit (Bounded Frontier Compute)** | *Reserve frontier models for creative engineering inside tight sandboxes, never let an author grade its own work, and gate irreversible actions behind human consent.* | Go DAG Engine, `supervisor`, `@pm` Context Curator (`SHARED_CONTEXT` + bias-stripped `neutral_md`), Bounded Agy Execution Pods (`single` \| `subagent` \| `workflow` \| `swarm`), isolated Cross-Model Reviewers, and Hybrid HITL (`agy --resume`). |
+
+Instead of re-implementing yet another coding harness from scratch, `ao` **supervises `agy`'s native strengths** (`subagent`, `run_workflow`, `swarm`, and `agy --resume`) from an external Go control plane that the Pods cannot bypass or edit.
+
+---
+
+## Orchestrator Advantages (Why `ao`?)
+
+| Dimension | Unmanaged Loops / Prompt-Only Orchestrators | Agy Orchestrator (`ao`) Control Plane |
+| :--- | :--- | :--- |
+| **Scope & Safety** | Relies on *"please only edit src/"* system prompts; agents still touch `.env` or unrelated modules. | **System 0 Scope Guard** inspects both uncommitted files and `HEAD` commits after exit and **automatically rolls back** violations. |
+| **Verification** | Self-reported *"all tests pass"* summaries without re-execution. | **Zero-Trust Verify** independently runs `verify_commands` on `HEAD` and checks clean git state before accepting stage success. |
+| **Token Economics** | Expensive frontier reasoning models run loops, test triage, and status summaries. | **System 0** handles deterministic gates at `0` tokens; **System 1** handles classification on lightweight models/APIs; **System 2** focuses purely on building and reviewing. |
+| **Review Objectivity** | Same model/context self-reviews its own reasoning trace (sycophancy & blind spots). | **Cross-Model `review_loop`** swaps model families (e.g. Gemini builder -> Claude reviewer) inside an isolated read-only Pod fed with `@pm`'s sanitized `neutral_md`. |
+| **Long-Running HITL** | MCP tool calls time out after ~60s while waiting for human review, dropping session context. | **Hybrid HITL** waits `<=55s` (default `45s`) inline for quick clicks, or cleanly suspends and wakes the exact `agy --resume <conversationId>` on later Web UI approval. |
+| **Native `agy` Power** | Generic wrappers strip away native workflows, swarms, and subagents. | **Pod Compiler** natively compiles `.ao/workflows/*.py` (`run_workflow`), `.ao/swarm_brief.md` (`swarm` with verbatim contract injection), and `ao-pod-contract.md`. |
+| **Observability & Recovery** | Ephemeral terminal logs lost on crash or Ctrl+C. | Dual `stream-json` + recursive `transcript.jsonl` tailing, SQLite WAL crash-resumable `ResumeCursor`, `TraceInspector` bottleneck analyzer, and live `stdin` NDJSON steering. |
+| **Onboarding Friction** | Requires configuring multiple provider API keys before running anything. | **Zero-Key First**: works immediately via your logged-in `agy` CLI; Direct API Turbo keys remain completely optional. |
+
+### Key Architectural Highlights
+
+- **Zero-Key First, Optional Turbo**: Works out of the box using your authenticated `agy` CLI (`~/.gemini/antigravity-cli/`). Adding `TYPESAFE_JEV_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY` automatically upgrades System 1/2 gates and orchestration to direct streaming APIs.
 - **Unified `ao-builder` + Project-Native Placement**: `ao setup` installs one front-door `ao-builder` agent and 8 skills cleanly without clobbering existing MCP configs (`~/.gemini/config/mcp_config.json`). Project definitions live cleanly in `<repo>/.ao/playbook.yaml` and `<repo>/.agents/`, while runtime scripts stay hidden via `.git/info/exclude`.
 - **Single Self-Contained Binary**: Bundles the Go HTTP/SSE/MCP server, pure-Go SQLite WAL (`modernc.org/sqlite`), embedded kit catalog, and Quiet Graphite React 19 + `@xyflow/react` Web Workbench into `./ao`.
 

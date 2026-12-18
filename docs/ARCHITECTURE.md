@@ -44,6 +44,16 @@ agy-orchestrator/
 
 *End-to-end DAG lifecycle: read-only intake locks `acceptance_contract`, `Compiler` builds Pod contracts and workflow/swarm assets, System 0 enforces deterministic scope/budget/verify checks, System 1 routes outcomes, `@pm` sanitizes context into `neutral_md` for isolated Claude review, and Hybrid HITL gates merges.*
 
+### Design Philosophy: Separating Physics, Reflexes, and Reasoning
+
+`ao` draws a strict boundary between **execution** (delegated to bounded `agy` Pods) and **governance** (enforced externally by the Go control plane):
+
+- **System 0 = Deterministic Physics (`0` tokens)**: Hard invariants that never depend on an LLM remembering instructions—file scope diffs & automatic rollbacks, `--sandbox` permission isolation, destructive command blocking, PGID budget kills, and independent `HEAD` verification.
+- **System 1 = Fast Probabilistic Reflexes**: Low-latency, structured `noul`/`choice`/`score` routing (`decision_gate` and `supervisor` `intake_triage`) that directs simple tasks or routine retries without burning expensive frontier turns.
+- **System 2 = Bounded Deliberate Reasoning & Neutral Audit**: High-capability `agy` execution (`single`, `subagent`, `workflow`, `swarm`) plus `@pm` Context Curation and Cross-Model `review_loop` critics operating on bias-stripped `neutral_md` before Hybrid HITL approval.
+
+By wrapping `agy`'s native orchestration primitives rather than re-implementing an agent loop from scratch, `ao` delivers deterministic safety, lower token waste, and durable SQLite WAL auditability without sacrificing native `agy` speed or skills.
+
 ### Tier Breakdown
 
 1. **System 0 (`guardrail` + `command_gate`)** — Deterministic, `0`-LLM-token enforcement implemented in `internal/guardrail/` and `internal/gate/command.go`:
