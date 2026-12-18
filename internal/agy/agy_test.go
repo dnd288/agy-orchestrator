@@ -231,3 +231,30 @@ fi
 		t.Fatalf("unexpected envelope check")
 	}
 }
+
+func TestBuildAgyArgsEffortSuffixGuard(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		model      string
+		effort     string
+		wantEffort bool
+	}{
+		{"gemini-4-carbon-high", "medium", false},
+		{"gemini-4-hydrogen-low", "high", false},
+		{"claude-sonnet-5-5-high", "high", false},
+		{"gemini-pro-orchestrator-neon", "medium", true},
+		{"", "low", true},
+	}
+	for _, tc := range cases {
+		args := buildAgyArgs(PodExecRequest{
+			Model:  tc.model,
+			Effort: tc.effort,
+			Prompt: "hi",
+		}, ctx, "false")
+		joined := strings.Join(args, " ")
+		hasEff := strings.Contains(joined, "--effort")
+		if hasEff != tc.wantEffort {
+			t.Fatalf("model=%q effort=%q: got hasEff=%v want %v (args=%v)", tc.model, tc.effort, hasEff, tc.wantEffort, args)
+		}
+	}
+}

@@ -465,7 +465,7 @@ func buildAgyArgs(req PodExecRequest, ctx context.Context, bin string) []string 
 	} else if req.SharedServerAlive || config.ProbeAgySharedServer(ctx, bin) {
 		args = append(args, "--server")
 	}
-	if eff := strings.TrimSpace(req.Effort); eff != "" {
+	if eff := strings.TrimSpace(req.Effort); eff != "" && !modelHasEffortSuffix(model) {
 		args = append(args, "--effort", eff)
 	}
 	if schema := strings.TrimSpace(req.JSONSchema); schema != "" {
@@ -473,6 +473,16 @@ func buildAgyArgs(req PodExecRequest, ctx context.Context, bin string) []string 
 	}
 	args = append(args, guardrail.ResolveAgyPermissionFlags(req.PodTicket.Guardrails)...)
 	return args
+}
+
+func modelHasEffortSuffix(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for _, suf := range []string{"-none", "-low", "-medium", "-high", "-xhigh", "-max"} {
+		if strings.HasSuffix(m, suf) {
+			return true
+		}
+	}
+	return false
 }
 
 func buildSanitizedEnv(req PodExecRequest) []string {

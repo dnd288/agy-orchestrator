@@ -174,7 +174,7 @@ func (e *Engine) runSinglePodAttempt(
 		Mode:        mode,
 		Workspace:   wsMode,
 		Model:       firstNonEmpty(role.Model, "gemini-4-neon-high"),
-		Effort:      firstNonEmpty(role.Effort, "high"),
+		Effort:      strings.TrimSpace(role.Effort),
 		WorkerRoles: workerRoles,
 		Prompt:      renderedPrompt,
 		Guardrails:  guard,
