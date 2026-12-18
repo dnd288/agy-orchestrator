@@ -31,7 +31,11 @@ func TestStarterPlaybooksAndCatalog(t *testing.T) {
 }
 
 func TestImportAllWorkmeshPlaybooksReadOnly(t *testing.T) {
-	wmDir := "/home/mrdnd/src/workmesh/playbooks"
+	wmDir := strings.TrimSpace(os.Getenv("AO_WORKMESH_PLAYBOOKS_DIR"))
+	if wmDir == "" {
+		t.Skip("AO_WORKMESH_PLAYBOOKS_DIR not set; skipping host Workmesh directory sweep")
+		return
+	}
 	entries, err := os.ReadDir(wmDir)
 	if err != nil {
 		t.Skipf("workmesh playbooks dir unavailable (%v)", err)
@@ -107,5 +111,82 @@ stages:
 	}
 	if pb.Source != "project" || !strings.Contains(pb.Roles["custom_dev"].Soul, "Build strictly inside internal/") {
 		t.Fatalf("expected project-native agent.md Soul overlay, got: %+v", pb.Roles["custom_dev"])
+	}
+}
+
+func TestImportWorkmeshPlaybookInlineFixture(t *testing.T) {
+	raw := []byte(`id: sample-workmesh-flow
+name: Sample Workmesh Flow
+workspace_mode: git_worktree
+roles:
+  researcher:
+    label: Researcher
+    mention: "@researcher"
+    profile: codex
+    skills: [citation-discipline]
+  coder:
+    label: Coder
+    mention: "@coder"
+    profile: agy
+    skills: [openspec-tdd-worker]
+    can_write_artifacts: [impl_notes]
+  reviewer:
+    label: Reviewer
+    mention: "@reviewer"
+    profile: claude
+    skills: [adversarial-reviewer]
+  lead:
+    label: Lead
+    mention: "@lead"
+    profile: agy
+    can_write_artifacts: [release_dossier]
+stages:
+  - id: discover
+    kind: parallel
+    tasks:
+      - role: researcher
+        prompt: Inspect repository architecture.
+      - role: coder
+        produces_artifact: impl_notes
+        prompt: Draft implementation plan.
+  - id: lead_exec
+    kind: supervisor
+    depends_on: [discover]
+    lead_role: lead
+    lead_harness: cli
+    allowed_workers: [coder]
+    max_turns: 4
+    max_delegations: 6
+    max_parallel_workers: 2
+    produces_artifact: release_dossier
+  - id: review
+    kind: review_loop
+    depends_on: [lead_exec]
+    reviewer_role: reviewer
+    author_role: lead
+    target_artifact: release_dossier
+    max_loops: 2
+  - id: build_step
+    kind: sequential
+    depends_on: [review]
+    role: coder
+    prompt: Finalize build notes.
+  - id: gate_merge
+    kind: hitl_gate
+    depends_on: [build_step]
+    requires_explicit_approval_for: [local_merge]
+`)
+	pb, notes, err := ImportWorkmeshPlaybook(raw)
+	if err != nil {
+		t.Fatalf("ImportWorkmeshPlaybook inline fixture failed: %v", err)
+	}
+	if pb.APIVersion != "ao/v1" {
+		t.Fatalf("expected api_version ao/v1, got %q", pb.APIVersion)
+	}
+	if err := Validate(pb); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	if len(notes) == 0 {
+		t.Fatalf("expected non-empty migration notes")
 	}
 }

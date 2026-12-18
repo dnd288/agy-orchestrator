@@ -10,3 +10,9 @@ secrets.env
 .ao/runtime/
 .ao/workflows/
 .agents/rules/ao-pod-contract.md
+ao.exe
+*.log
+.worktrees/
+
+# Temporary Archify build artifacts (final SVGs live in docs/assets/)
+.archify/

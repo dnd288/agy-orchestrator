@@ -412,10 +412,55 @@ stages:
 }
 
 func TestE2EImportRealWorkmeshPlaybook(t *testing.T) {
-	wmPath := "/home/mrdnd/src/workmesh/playbooks/tdah-idle-studio.yaml"
-	raw, err := os.ReadFile(wmPath)
-	if err != nil {
-		t.Skipf("workmesh reference playbook not readable at %s: %v", wmPath, err)
+	var raw []byte
+	if wmPath := strings.TrimSpace(os.Getenv("AO_WORKMESH_PLAYBOOK_SAMPLE")); wmPath != "" {
+		if b, err := os.ReadFile(wmPath); err == nil {
+			raw = b
+		}
+	}
+	if len(raw) == 0 {
+		raw = []byte(`id: e2e-workmesh-sample
+name: E2E Workmesh Sample
+workspace_mode: git_worktree
+roles:
+  intake:
+    label: Intake Analyst
+    mention: "@intake"
+    profile: codex
+  builder:
+    label: Builder
+    mention: "@builder"
+    profile: agy
+    can_write_artifacts: [release_notes]
+  reviewer:
+    label: Reviewer
+    mention: "@reviewer"
+    profile: claude
+    skills: [adversarial-reviewer]
+stages:
+  - id: audit
+    kind: sequential
+    role: intake
+    prompt: Audit workspace scope.
+  - id: implement
+    kind: parallel
+    depends_on: [audit]
+    tasks:
+      - role: builder
+        produces_artifact: release_notes
+        prompt: Implement requested slice.
+  - id: review
+    kind: review_loop
+    depends_on: [implement]
+    reviewer_role: reviewer
+    author_role: builder
+    target_artifact: release_notes
+    max_loops: 2
+  - id: approve
+    kind: hitl_gate
+    depends_on: [review]
+    requires_explicit_approval_for: [local_merge]
+`)
 	}
 	ts, _, _ := setupTestStack(t, "agy")
 
