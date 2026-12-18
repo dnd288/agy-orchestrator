@@ -146,7 +146,6 @@ func (e *Engine) runSinglePodAttempt(
 	if strings.TrimSpace(promptOverride) != "" {
 		rawPrompt = promptOverride
 	}
-	renderedPrompt := RenderPromptTemplate(rawPrompt, rm, st.artifactsSnapshot(), sharedMD, feedback)
 
 	attemptID := domain.NewID("att")
 	rawToken := domain.NewSecretToken()
@@ -163,6 +162,10 @@ func (e *Engine) runSinglePodAttempt(
 		st.setRoom(rm)
 		_ = e.store.UpdateRoomWorktree(ctx, rm.ID, rm.BranchName, rm.WorktreePath, rm.IsolatedGitMeta)
 	}
+
+	// Render template AFTER workspace preparation so {{room.worktree_path}}/branch_name resolve on attempt 1;
+	// omit sharedMD here because RenderEffectivePrompt renders opts.SharedContextMD in "## Shared Context".
+	renderedPrompt := RenderPromptTemplate(rawPrompt, rm, st.artifactsSnapshot(), "", feedback)
 
 	ticket := domain.PodTicket{
 		ID:          domain.NewID("pod"),
