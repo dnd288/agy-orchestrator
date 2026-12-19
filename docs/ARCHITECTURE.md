@@ -16,20 +16,20 @@ This document explains how **Agy Orchestrator (`ao`)** is organized internally, 
 agy-orchestrator/
 ├── cmd/ao/                      # CLI entrypoints: serve, setup, mcp, validate, import-workmesh, run, trace, doctor
 ├── internal/
-│   ├── agy/                     # PodCompiler, PodRunner, StreamParser, TranscriptTailer, WorkspaceManager
-│   ├── catalog/                 # Embedded Core Kit (ao-builder agent, 6 archetypes, 8 skills, 2 starter playbooks)
-│   ├── config/                  # Env/secrets loader, agy CLI & model probes, Tailscale IP detection, HealthReport
+│   ├── agy/                     # PodCompiler, PodRunner (--settings Orchestrator/teamwork), StreamParser, TranscriptTailer, WorkspaceManager
+│   ├── catalog/                 # Embedded Core Kit (ao-builder agent, 6 archetypes, 8 skills, 3 starter playbooks)
+│   ├── config/                  # Env/secrets loader, agy CLI, model capabilities & Orchestrator defaults probe, Tailscale IP detection, HealthReport
 │   ├── debate/                  # Unified artifact diffing & DebateFinding filtering/formatting
-│   ├── domain/                  # Core entities: Room, Run, PodTicket, GuardrailReport, HITLCheckpoint, TraceSpan
+│   ├── domain/                  # Core entities: Room, Run, PodTicket, GuardrailReport, WatchCursor, HITLCheckpoint/Resolution, TraceSpan
 │   ├── export/                  # Markdown and standalone HTML View Report exporters
-│   ├── gate/                    # System 0 CommandRunner, System 1 (Jev / Gemini / agy_decision), System 2 completer
+│   ├── gate/                    # System 0 CommandRunner, System 1 (Jev / Gemini / agy_decision / HITL triage / watch JSON), System 2 completer
 │   ├── guardrail/               # 4-Layer Guardrails: scope.go, permission.go, budget.go, verify.go
-│   ├── mcp/                     # 32-tool MCP server (Streamable HTTP POST /mcp + stdio JSON-RPC 2.0) + resources
-│   ├── playbook/                # ao/v1 YAML parser, validator, cycle detector, catalog overlay loader, Workmesh importer
-│   ├── runtime/                 # DAG engine, executePodStage, executeSupervisorStage, Hybrid HITL, @pm curator
-│   ├── server/                  # net/http REST server, 16-event SSEHub, hot-reload runtime, SPA fallback
+│   ├── mcp/                     # 33-tool MCP server (Streamable HTTP POST /mcp + stdio JSON-RPC 2.0) + resources
+│   ├── playbook/                # ao/v1 YAML parser, validator, read-only watch policy, cycle detector, catalog overlay loader, Workmesh importer
+│   ├── runtime/                 # DAG engine (with stage.when & watch), Pod/Supervisor stages, 3-tier Hybrid HITL, @pm curator
+│   ├── server/                  # net/http REST server (37 endpoints), 21-event SSEHub, hot-reload runtime, SPA fallback
 │   ├── setup/                   # Non-destructive ~/.gemini & ~/.ao host installer (`ao setup`)
-│   ├── store/                   # SQLite WAL migrations (16 tables + v_model_friction_roi), repositories, trace spans
+│   ├── store/                   # SQLite WAL migrations (18 tables + v_model_friction_roi), idempotent column upgrades, repositories, trace spans
 │   └── telemetry/               # Tracer (SQLite + 0600 JSONL + SSE + OTLP), secret redactor, 0-token bottleneck analyzer
 ├── docs/                        # Documentation suite, Decision Log, and Archify SVG diagrams
 ├── tests/e2e/                   # End-to-end HTTP, SSE, MCP, and Workmesh import tests
@@ -48,29 +48,30 @@ agy-orchestrator/
 
 `ao` draws a strict boundary between **execution** (delegated to bounded `agy` Pods) and **governance** (enforced externally by the Go control plane):
 
-- **System 0 = Deterministic Physics (`0` tokens)**: Hard invariants that never depend on an LLM remembering instructions—file scope diffs & automatic rollbacks, `--sandbox` permission isolation, destructive command blocking, PGID budget kills, and independent `HEAD` verification.
-- **System 1 = Fast Probabilistic Reflexes**: Low-latency, structured `noul`/`choice`/`score` routing (`decision_gate` and `supervisor` `intake_triage`) that directs simple tasks or routine retries without burning expensive frontier turns.
-- **System 2 = Bounded Deliberate Reasoning & Neutral Audit**: High-capability `agy` execution (`single`, `subagent`, `workflow`, `swarm`) plus `@pm` Context Curation and Cross-Model `review_loop` critics operating on bias-stripped `neutral_md` before Hybrid HITL approval.
+- **System 0 = Deterministic Physics (`0` tokens)**: Hard invariants that never depend on an LLM remembering instructions—file scope diffs & automatic rollbacks, `--sandbox` permission isolation, strict read-only `watch` command allowlists, PGID budget kills, HITL **Hard Escalation Rules**, and independent `HEAD` verification.
+- **System 1 = Fast Probabilistic Reflexes**: Low-latency, structured classification (`decision_gate`, `supervisor` `intake_triage`, and 3-tier **Auto-Answer HITL Context Triage**) that resolves routine gating & grounded Q&A using lightweight models (`gemini-helium-low`) without burning expensive frontier turns.
+- **System 2 = Bounded Deliberate Reasoning & Neutral Audit**: Dual-Model **Orchestrator** & high-capability `agy` execution (`single`, `subagent`, `workflow`, `swarm`, `boost`, `teamwork`) plus `@pm` Context Curation and Cross-Model `review_loop` critics operating on bias-stripped `neutral_md` before Hybrid HITL approval.
 
 By wrapping `agy`'s native orchestration primitives rather than re-implementing an agent loop from scratch, `ao` delivers deterministic safety, lower token waste, and durable SQLite WAL auditability without sacrificing native `agy` speed or skills.
 
 ### Tier Breakdown
 
-1. **System 0 (`guardrail` + `command_gate`)** — Deterministic, `0`-LLM-token enforcement implemented in `internal/guardrail/` and `internal/gate/command.go`:
+1. **System 0 (`guardrail` + `command_gate` + `watch` + HITL Hard Escalation)** — Deterministic, `0`-LLM-token enforcement implemented in `internal/guardrail/`, `internal/gate/command.go`, `internal/playbook/watch_policy.go`, and `internal/runtime/watch.go`:
    - Captures pre-Pod git snapshots (`HEAD` + dirty baseline), applies sandbox/permission flags, tracks live turns/subagents/tokens/USD with process-group kill (`Setpgid: true` + `SIGKILL`), enforces post-Pod uncommitted and `HEAD` path scopes with automatic rollback, and runs `verify_commands` independently on `HEAD`.
-   - Blocks destructive shell commands (`git push --force`, `git push -f`, `rm -rf /`, `git reset --hard`) via `playbook.IsDestructiveCommand`.
+   - Blocks destructive shell commands (`git push --force`, `git push -f`, `rm -rf /`, `git reset --hard`) via `playbook.IsDestructiveCommand`, and restricts `watch` polling scripts to read-only CLI allowlists (`gh`, `curl` GET/HEAD, read-only `git`, `jq`, etc.) via `playbook.IsReadOnlyWatchCommand`.
+   - **`watch` Async Gate (`internal/runtime/watch.go`)**: Polls without opening an `agy` session (`0` tokens), hashes and deduplicates events via SHA-256 against `watch_cursors`, evaluates deterministic `trigger_when` expressions, writes compact `.ao/artifacts/<stage_id>_delta.json` payloads, and resumes cleanly after restarts (`ResumeCursor.WatchStageID`).
    - Standalone `command_gate` stages execute shell commands in the active workspace with `on_pass` and `on_fail` DAG jumps.
 
-2. **System 1 (`decision_gate` + `supervisor` Intake Triage)** — Fast structured classification (`noul`, `choice`, `score`) via `gate.ResolveDecisionEvaluator`:
+2. **System 1 (`decision_gate` + `supervisor` Intake Triage + Auto-Answer HITL)** — Fast structured classification via `gate.ResolveDecisionEvaluator` & `gate.EvaluateHITLTriage`:
    - **Priority order**:
      1. Explicit `provider: jev` or `auto` with `TYPESAFE_JEV_API_KEY` -> TypeSafe Jev API.
      2. Explicit `provider: gemini_decision` or `auto` with `GEMINI_API_KEY` / `GOOGLE_API_KEY` -> Google Gemini Decision API (`gemini-decision-2`).
-     3. **Default Zero-Key fallback**: `AgyDecisionEvaluator` (`agy_decision`) invoking lightweight `agy --sandbox --model gemini-4-hydrogen-low --json-schema <schema>` under `ao` host credentials.
-   - Evaluates route expressions (`internal/gate/expr.go`) against `answers.<id>` and logs every decision to `decision_gate_logs`.
+     3. **Default Zero-Key fallback**: `AgyDecisionEvaluator` (`agy_decision`) invoking lightweight `agy --sandbox --model gemini-helium-low --json-schema <schema>` under `ao` host credentials.
+   - Evaluates route expressions (`internal/gate/expr.go`) against `answers.<id>`, logs decisions to `decision_gate_logs`, and triages eligible Pod questions against `SHARED_CONTEXT` / `ao-pod-contract.md` / parent transcript (requiring `confidence >= 0.85` and non-empty `evidence_quote`).
 
 3. **System 2 (`executeDAG`, `supervisor`, `review_loop`, `PMCurator`)** — High-level planning, delegation, and context curation:
-   - **Native DAG Engine (`internal/runtime/engine.go`)**: Executes topological dependencies, backward loop jumps (with `max_loops` cap defaulting to `5`, up to `MaxAllowedLoops = 25`, resetting the full `[targetIdx..curIdx]` stage range cleanly), forward jumps (marking skipped intermediate stages), and nested `loop_group` stages.
-   - **Bounded `supervisor` (`internal/runtime/supervisor.go`)**: Optionally runs System 1 `intake_triage`, drains queued Live Steers on every turn, consults `ResolveSystem2Completer` (Direct API Turbo if configured, otherwise zero-key `gemini-4-hydrogen-low`) for structured JSON actions (`delegate | run_gate | synthesize`), enforces `max_turns` / `max_delegations` / `max_parallel_workers`, and dispatches bounded worker Pods concurrently.
+   - **Native DAG Engine (`internal/runtime/engine.go`)**: Evaluates optional `stage.when` conditions (`vars`, `room`, `artifacts`), executes topological dependencies, backward loop jumps (with `max_loops` cap defaulting to `5`, up to `MaxAllowedLoops = 25`, resetting `[targetIdx..curIdx]`), forward skips, `watch` loop iterations (`mode: loop`), and nested `loop_group` stages.
+   - **Bounded `supervisor` (`internal/runtime/supervisor.go`)**: Optionally runs System 1 `intake_triage`, drains queued Live Steers on every turn, consults `ResolveSystem2Completer` (Direct API Turbo if configured, otherwise zero-key `gemini-helium-low`) for structured JSON actions (`delegate | run_gate | synthesize`), enforces `max_turns` / `max_delegations` / `max_parallel_workers`, and dispatches bounded worker Pods concurrently.
    - **`@pm` Context Curator (`internal/runtime/pm_curator.go`)**: Maintains versioned `room_shared_contexts` snapshots and broadcasts `shared_context.updated` over SSE. Produces both full `rendered_md` and bias-stripped `neutral_md` (omitting `Progress Timeline` and `Next Handoff`) for isolated Cross-Model Reviewer Pods.
 
 ---
@@ -85,14 +86,18 @@ By wrapping `agy`'s native orchestration primitives rather than re-implementing 
 | `subagent` | `inherit` / `share` | `.agents/rules/ao-pod-contract.md` + compiled `.agents/agents/<worker>/agent.md` | Coordinator delegates via `invoke_subagent` to compiled roles. |
 | `workflow` | `share` (default) | `.ao/workflows/<stage>.py` (embeds verbatim `POD_CONTRACT`, `RESULT_SCHEMA`, `parallel(tasks, ...)` / `agent(...)` with `type_name` `research`/`self` and mapped tier `pro`/`flash`/`flash_lite`) | Coordinator executes bounded Python orchestration via `run_workflow`. |
 | `swarm` | `branch` (default) or `share` | `.ao/swarm_brief.md` (embeds verbatim `POD_CONTRACT` + model pinning rules since swarm workers do not auto-load `.agents/rules/`) | Lead/coordinator spawns isolated workers via `swarm(action="add", ...)`. |
+| `boost` | `inherit` | `.agents/rules/ao-pod-contract.md` + `/boost <goal>` leading prompt | Triggers Antigravity `/boost` iterative implement -> challenge -> verify rounds inside Pod worktree. |
+| `teamwork` | `inherit` | `.agents/rules/ao-pod-contract.md` + `/teamwork <goal>` leading prompt (`integrity_mode` + pinned `WorkDir` + skip Phase 1 interview) | Triggers autonomous `/teamwork` pinned to Pod worktree with `--settings '{"artifactReviewPolicy":"always-proceed"}'`. |
 
-### Verified `agy` CLI Protocol Choices (`DEC-05`, `DEC-13`, `DEC-18`, `DEC-19`)
+### Verified `agy` CLI Protocol Choices (`DEC-05`, `DEC-13`, `DEC-18`, `DEC-19`, `DEC-23`)
 
-`internal/agy/runner.go` (`buildAgyArgs`) handles real `agy` CLI constraints automatically:
+`internal/agy/runner.go` (`buildAgyArgs`, `buildAgySettingsJSON`) handles real `agy` CLI constraints automatically:
+- **Per-Session Dual-Model Orchestrator (`--settings`)**: When `role.orchestrator` is enabled (`planner` / `executor`), sets `--model gemini-pro-orchestrator-neon` (or `gemini-pro-orchestrator`) and injects `--settings '{"orchestrator":{"planner":"...","executor":"..."}}'` without mutating `~/.gemini/antigravity-cli/settings.json`.
+- **Teamwork Non-Interactive Review Policy**: For `mode: teamwork`, merges `"artifactReviewPolicy": "always-proceed"` into `--settings` JSON and keeps `WorkDir` pinned inside `ao`'s worktree.
 - **Live Stdin Steering**: When `EnableStdinSteer` is enabled (non-JSON-schema interactive Pods), passes `--input-format stream-json --output-format stream-json` and delivers prompts/live steers as `{"event":"user","message":{"content":"..."}}` NDJSON lines.
 - **No Interactive Plan Stalls**: Read-only Pods pass `--sandbox --dangerously-skip-permissions` (with `commandExecutionPolicy: sandbox` in compiled `agent.md`) instead of `--mode plan`, preventing interactive confirmation hangs.
 - **Shared Server & Model Compatibility**: Passes `--server` only when `model` is empty and `ProbeAgySharedServer` (`agy server status`, cached 15s) reports an active shared server.
-- **Tiered Model Suffix Handling**: Automatically omits `--effort` whenever `model` already ends in `-none`, `-low`, `-medium`, `-high`, `-xhigh`, or `-max`.
+- **Tiered Model Suffix & Orchestrator `--effort` Guard**: Automatically omits `--effort` whenever `model` already ends in `-none`, `-low`, `-medium`, `-high`, `-xhigh`, or `-max`, **or** when an Orchestrator model is active (`IsOrchestratorModel`).
 - **Host vs Project Role Injection**: Passes `--agent <name>` only if `~/.gemini/config/agents/<name>/agent.md` exists on the host; project-local roles receive full Role Label, Archetype, Skills, and `SOUL` directly in `EffectivePromptMD`.
 
 ---
@@ -120,10 +125,10 @@ For git repositories, `EnsureGitInfoExclude` appends runtime artifact patterns (
 
 ### SQLite WAL Authority (`internal/store/migrations.go`)
 
-`ao` opens SQLite with `journal_mode = WAL`, `foreign_keys = ON`, and `busy_timeout = 5000` across **16 core tables** and **1 analytics view**:
+`ao` opens SQLite with `journal_mode = WAL`, `foreign_keys = ON`, and `busy_timeout = 5000` across **18 core tables** and **1 analytics view** (with idempotent `ensureColumn` upgrades in `internal/store/sqlite.go` for existing databases):
 
-- **Workflow & Execution**: `actors`, `rooms`, `evidence_items`, `runs` (with `resume_cursor_json`), `stage_executions`, `execution_attempts`, `pod_tickets`
-- **Governance & Audit**: `guardrail_reports`, `hitl_checkpoints`, `decision_gate_logs`, `debate_findings`, `hitl_decisions`
+- **Workflow & Execution**: `actors`, `rooms`, `evidence_items`, `runs` (with `resume_cursor_json` including `watchStageId`), `stage_executions`, `execution_attempts`, `pod_tickets` (including `orchestrator_json` and `teamwork_integrity`)
+- **Governance, Watch & HITL Audit**: `guardrail_reports`, `watch_cursors`, `hitl_checkpoints`, `hitl_resolutions`, `decision_gate_logs`, `debate_findings`, `hitl_decisions`
 - **Collaboration & Telemetry**: `room_messages`, `artifacts` (versioned per `(room_id, artifact_key, version)`), `room_shared_contexts`, `trace_spans`
 - **Cross-Model ROI View**: `v_model_friction_roi` aggregates `total_findings`, `accepted_critical_count`, `friction_rejected_count`, `friction_rate`, `reviewer_cost_usd`, and `accepted_critical_per_usd` per `(reviewer_model, author_model)`.
 

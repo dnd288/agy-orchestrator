@@ -1,6 +1,6 @@
 # MCP & HTTP API Reference
 
-`ao` exposes **32 MCP tools**, **3 MCP resources**, **1 MCP prompt** (over Streamable HTTP `POST /mcp` and `ao mcp` stdio), plus **30 REST/SSE HTTP endpoints** on `:3095`.
+`ao` exposes **33 MCP tools**, **3 MCP resources**, **1 MCP prompt** (over Streamable HTTP `POST /mcp` and `ao mcp` stdio), plus **37 REST/SSE HTTP endpoints** on `:3095`.
 
 ---
 
@@ -32,9 +32,9 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 
 ---
 
-## 2. MCP Tools Reference (32 Tools)
+## 2. MCP Tools Reference (33 Tools)
 
-### Governance & Pod Runtime Tools (12)
+### Governance & Pod Runtime Tools (13)
 
 | Tool | Required Args | Optional Args | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -43,7 +43,8 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 | `ao_write_artifact` | `room_id`, `artifact_key`, `content_md` | `run_id`, `title`, `role`, `change_note` | Persist a new versioned deliverable artifact (`v1`, `v2`, ...) to the War-Room. |
 | `ao_add_finding` | `room_id`, `artifact_key`, `severity`, `title`, `critique_md` | `run_id`, `artifact_version`, `raised_by_role`, `raised_by_model`, `target_role`, `option_a_label`, `option_b_label` | Record a Debate finding (`HALLUCINATION`, `MUST_FIX`, `RISK`, `JUDGMENT_CALL`). |
 | `ao_resolve_finding` | `finding_id`, `status` | `resolved_in_ver`, `note` | Resolve an open finding (`FIXED`, `REJECTED_WITH_REASON`, `NEEDS_HITL`). |
-| `ao_request_hitl` | `room_id`, `title`, `question_md` | `run_id`, `pod_ticket_id`, `conversation_id`, `options`, `wait_sec` | Hybrid HITL gate: waits up to `min(wait_sec, 55s)` (default `45s`) inline or suspends as `suspended_waiting_hitl` for `agy --resume`. |
+| `ao_request_hitl` | `room_id`, `title`, `question_md` | `run_id`, `stage_id`, `pod_ticket_id`, `conversation_id`, `context_files`, `impact_level`, `options`, `wait_sec`, `disable_auto_answer` | 3-Tier Auto-Answer + Hybrid HITL gate (`impact_level: low\|medium\|high\|irreversible`): System 0 escalation -> System 1 grounded triage -> inline wait `<= 55s` or suspend for `agy --resume`. |
+| `ao_ask_human` | `room_id`, `question` | `run_id`, `stage_id`, `pod_ticket_id`, `conversation_id`, `title`, `question_md`, `context_files`, `impact_level`, `options`, `wait_sec`, `disable_auto_answer` | Context-aware Pod clarification tool wired through the exact 3-Tier Auto-Answer -> Hybrid HITL funnel. |
 | `ao_poll_steer` | `room_id` | — | Drain queued human live-steer instructions sent from the Web UI or `ao_steer_run`. |
 | `ao_post_message` | `room_id`, `summary_md` | `run_id`, `role`, `badge`, `message_kind` | Post a progress or status card into the War-Room Feed. |
 | `ao_get_shared_context` | `room_id` | `neutral` | Read `@pm` Shared Context (`neutral=true` returns `neutral_md` without author framing). |
@@ -55,7 +56,7 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 
 | Tool | Required Args | Optional Args | Purpose |
 | :--- | :--- | :--- | :--- |
-| `ao_list_models` | — | — | Probe live `agy models`, host status, and active System 1/2 backends. |
+| `ao_list_models` | — | — | Probe live `agy models` (with `supportsPlanner`/`supportsExecutor` capabilities), `hostOrchestratorDefaults`, host status, and System 1/2 backends. |
 | `ao_list_playbooks` | — | `repo_path` | List embedded, global (`~/.ao/playbooks`), and project-native playbooks. |
 | `ao_get_playbook` | `id` | `repo_path` | Fetch full `ao/v1` playbook JSON by ID. |
 | `ao_list_archetypes` | — | — | List the 6 built-in Pod Archetypes and their prompts/defaults. |
@@ -67,7 +68,7 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 | `ao_upsert_skill` | `slug`, `content_md` | `repo_path` | Write `SKILL.md` globally or into `<repo>/.agents/skills/<slug>/SKILL.md`. |
 | `ao_import_host_skill` | `slug` | `repo_path` | Copy a skill from `~/.gemini/config/skills/<slug>` into `~/.ao/skills` or `<repo>/.agents/skills`. |
 | `ao_import_workmesh` | `yaml` | `save_global`, `repo_path` | Convert a Workmesh YAML playbook into `ao/v1` and optionally save it. |
-| `ao_create_room` | `playbook_id`, `title` | `repo_path`, `workspace_mode` | Create a new War-Room linked to a playbook and repository. |
+| `ao_create_room` | `playbook_id`, `title` | `repo_path`, `workspace_mode`, `vars` | Create a new War-Room linked to a playbook, repository, and optional template `vars` (`{{vars.*}}`). |
 | `ao_attach_session` | — | `room_id`, `playbook_id`, `repo_path`, `title`, `conversation_id` | Attach an active interactive `agy` conversation to a War-Room (2-way sync). |
 | `ao_start_run` | `room_id` | `prompt` | Start executing a War-Room DAG under System 0-1-2 supervision. |
 | `ao_steer_run` | `room_id`, `note` | — | Inject live steer into active `agy` stdin `stream-json` (and queue for `ao_poll_steer`). |
@@ -93,17 +94,20 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 
 - `GET /api/health` — `HealthReport` (DB writable, playbooks count, `agy` host status, System 1/2 backends, env flags, Tailscale IP)
 - `GET /api/playbooks` — List loaded playbooks (optional `?repo_path=...` triggers project reload)
+- `POST /api/playbooks` — Validate and save a new global or project-native playbook (`{ playbook | yaml, repoPath, syncAgents }`); optionally writes `<repo>/.agents/agents/<role>/agent.md` and hot-reloads runtime
+- `PUT /api/playbooks/{id}` — Validate, update, and optionally sync `.agents/agents/` for playbook `{id}`
+- `DELETE /api/playbooks/{id}` — Delete a custom global playbook from `~/.ao/playbooks/` and reload runtime
 - `GET /api/settings` — Port, MCP URL, `AO_HOME`, `agy` status, masked secret statuses
-- `GET /api/settings/agy-models` — Live `agy models` (with built-in fallback), archetypes, and skills
+- `GET /api/settings/agy-models` — Live `agy models` (`supportsPlanner`/`supportsExecutor`), `hostOrchestratorDefaults` from `settings.json`, archetypes, and skills
 - `PUT /api/settings/secrets` — Update or clear `data/secrets.env` (`0600`) keys and refresh config live
 - `POST /api/settings/reload` — Reload playbooks from disk & rooms
 - `POST /api/settings/import-workmesh` — Convert Workmesh YAML (`{ yaml, repoPath, save }`) into `ao/v1`
 
-### Rooms, Runs, Steer & HITL
+### Rooms, Runs, Steer, Watch & HITL
 
 - `GET /api/rooms` — List rooms (optional filters: `?status=`, `?playbook_id=`, `?parent_room_id=`)
-- `POST /api/rooms` — Create room and optionally auto-start run (`autoStart` defaults to `true`)
-- `GET /api/rooms/{id}` — Full `RoomDetail` state
+- `POST /api/rooms` — Create room (`vars` supported for `{{vars.*}}` templates) and optionally auto-start run (`autoStart` defaults to `true`)
+- `GET /api/rooms/{id}` — Full `RoomDetail` state (including `watchCursors` and `hitlResolutions`)
 - `DELETE /api/rooms/{id}` — Delete room and cascaded records
 - `POST /api/rooms/{id}/runs` — Start a new DAG run (`{ prompt }`)
 - `POST /api/rooms/{id}/runs/{runId}/resume` — Resume an interrupted or waiting run (`{ note }`)
@@ -111,6 +115,10 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 - `POST /api/rooms/{id}/steer` — Send Live Steer (`{ note }`); returns `{ deliveredLiveStdin, queuedForPoll }`
 - `GET /api/rooms/{id}/guardrails` — List `GuardrailReport`s for room
 - `GET /api/rooms/{id}/hitl` — List `HITLCheckpoint`s for room
+- `GET /api/rooms/{id}/hitl/resolutions` — List 3-tier Auto-Answer / Escalated `HITLResolution` audit rows for room
+- `POST /api/rooms/{id}/hitl/resolutions/{resId}/override` — Human **Override & Pause**: marks resolution overridden, pauses active run (`pause` defaults to `true`), and creates a `WAITING_HITL` checkpoint
+- `GET /api/rooms/{id}/watch` — List 0-token `WatchCursor` polling states for room
+- `POST /api/rooms/{id}/watch/{stageId}/trigger` — Manually trigger an immediate poll on active watch stage `{stageId}` (`{ roomId, stageId, triggered }`)
 - `POST /api/rooms/{id}/messages` — Post a human message (`{ text }`)
 - `POST /api/rooms/{id}/decisions` — Resolve an `HITLCheckpoint` (`checkpointId`) or `DebateFinding` (`findingId`)
 - `POST /api/rooms/{id}/approve` — Approve room and optionally merge git worktree (`{ note, merge }`)
@@ -132,6 +140,6 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 - `GET /api/rooms/{id}/stream` — Server-Sent Events (`15s` keepalive, named `event:` frames)
 - `POST /mcp` (and `OPTIONS`/`DELETE`) — Streamable HTTP MCP endpoint (`4 MiB` max request size, `Mcp-Session-Id` header)
 
-### Named SSE Events (16)
+### Named SSE Events (21)
 
-`room.message`, `room.status`, `shared_context.updated`, `attempt.delta`, `transcript.step`, `pod.started`, `guardrail.report`, `artifact.saved`, `stage.started`, `stage.finished`, `run.completed`, `run.failed`, `run.waiting_hitl`, `hitl.requested`, `hitl.resolved`, `hitl.resumed`.
+`room.message`, `room.status`, `shared_context.updated`, `attempt.delta`, `transcript.step`, `pod.started`, `guardrail.report`, `artifact.saved`, `stage.started`, `stage.finished`, `watch.tick`, `watch.triggered`, `watch.timed_out`, `run.completed`, `run.failed`, `run.waiting_hitl`, `hitl.requested`, `hitl.resolved`, `hitl.resumed`, `hitl.auto_answered`, `hitl.overridden`.

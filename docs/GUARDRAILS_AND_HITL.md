@@ -16,7 +16,7 @@ Every `pod` or `supervisor` stage carries a `PodGuardrails` contract (`pod.guard
 
 - **Pre-Pod Snapshot (`CaptureGitSnapshot`)**: Records `HEAD` SHA and every pre-existing dirty path (`git status --porcelain -uall`) before `agy` starts.
 - **Post-Pod Diff (`CheckAndEnforceScope`)**: Inspects **both**:
-  1. Uncommitted working tree changes (`git status --porcelain -uall`, excluding pre-existing dirty files and ephemeral `ao` runtime paths like `.ao/runtime/`, `.ao/workflows/`, `.ao/swarm_brief.md`, `.agents/rules/ao-pod-contract.md`), and
+  1. Uncommitted working tree changes (`git status --porcelain -uall`, excluding pre-existing dirty files and ephemeral `ao` runtime paths like `.ao/runtime/`, `.ao/artifacts/`, `.ao/workflows/`, `.ao/swarm_brief.md`, `.agents/rules/ao-pod-contract.md`), and
   2. Committed changes if the Pod ran `git commit` directly onto `HEAD` (`git diff --name-only <preHEAD>..HEAD`).
 - **Rule Enforcement**:
   - If `read_only: true`: **any** modified/added/committed path is flagged as a violation.
@@ -32,6 +32,7 @@ Every `pod` or `supervisor` stage carries a `PodGuardrails` contract (`pod.guard
 - **Writable Pods (`read_only: false`)**:
   - Sets `commandExecutionPolicy: auto` in generated `agent.md` and passes `--dangerously-skip-permissions`, relying on Layer 1 Scope Guard rollback and Layer 4 Zero-Trust Verify for hard enforcement.
 - **Destructive Command Blocklist (`playbook.IsDestructiveCommand`)**: Rejects commands containing `git push --force`, `git push -f`, `rm -rf /`, or `git reset --hard` at both playbook validation time (`command_gate`) and runtime (`verify_commands` and `ao_run_gate`).
+- **Read-Only `watch` Command Isolation (`playbook.IsReadOnlyWatchCommand`)**: Validated at both parse time and before every runtime poll in `executeWatchStage`. Enforces a strict read-only CLI binary allowlist (`gh`, `curl`, `git`, `jq`, `yq`, `kubectl`, `docker`, standard Unix inspection utilities), blocks shell command/process substitution (`` `...` ``, `$(...)`, `>(...)`, `<(...)`), blocks background `&` and non-`/dev/null` file redirections, rejects mutating HTTP methods/flags (`curl -d`, `--json`, `-X POST`, etc.), rejects mutating `git` subcommands/flags, and blocks write actions on `gh`, `kubectl`, `docker`, `find`, `sed -i`, and `awk system()`.
 
 ### Layer 3: Hard Budget Enforcement (`budget.go`)
 
@@ -69,16 +70,38 @@ Agents cannot pass a stage merely by claiming tests succeeded in prose:
 
 ---
 
-## 3. Hybrid HITL Protocol (`internal/runtime/hitl.go`)
+## 3. 3-Tier Auto-Answer & Hybrid HITL Protocol (`internal/runtime/hitl.go`)
 
-MCP clients typically enforce a ~60s tool-call timeout. `ao` prevents dropped approvals across both interactive MCP sessions and multi-stage DAGs:
+MCP clients typically enforce a ~60s tool-call timeout, while autonomous Pods frequently stall on routine clarifications whose answers already exist in `SHARED_CONTEXT` or parent setup decisions. `ao` funnels every Pod question (`ao_ask_human` and `ao_request_hitl`) through three ordered tiers before surfacing a blocking human prompt:
 
-### Path A: Inline & Suspend MCP Tool (`ao_request_hitl`)
+### Tier 1 — System 0 Hard Escalation Guard (`0` Tokens, Deterministic)
 
-1. A running `agy` session or Pod calls `ao_request_hitl(room_id, title, question_md, options, wait_sec)`.
-2. `HITLCoordinator` caps `wait_sec` to **`min(wait_sec, 55s)`** (default **`45s`**), creates a `WAITING_HITL` `hitl_checkpoints` row, updates room status to `WAITING_HITL`, and broadcasts `hitl.requested` + `room.status` over SSE.
-3. **If you approve within the wait window** in the Web UI (`POST /api/rooms/{id}/decisions`): `waitLoop` unblocks immediately and returns `{ status: "approved" | "rejected", decision, note }` inline to the still-running Pod.
-4. **If the wait window expires**: `ao_request_hitl` updates `Run.ResumeCursor` (`PausedAtHitlID`, `PausedConvID`) and returns:
+`System0PolicyCheck` runs in Go before any LLM is consulted and forces direct Human HITL if **any** condition matches:
+1. `disable_auto_answer: true` (or playbook `hitl.enabled: false`).
+2. `impact_level` is `high` or `irreversible`.
+3. Question matches sensitive architecture/security/scope patterns (e.g., `.env`, `secret`, `permission`, `scope`, `breaking change`, `delete`, `migration`, `deploy`, `prod`, `merge`, `credentials`, `auth`, `billing`, or playbook `hitl.extra_escalation_terms`).
+4. Current stage has already consumed `max_auto_answers_per_stage` auto-answers (default **`2`**), preventing two-model guesswork loops.
+
+### Tier 2 — System 1 Context Triage (`EvaluateHITLTriage`)
+
+If System 0 passes, Go gathers read-only evidence (`SHARED_CONTEXT.md`, `.agents/rules/ao-pod-contract.md`, declared `context_files` within the workspace, and parent `ao-builder` / room context) and calls System 1 (Turbo Direct API or zero-key `agy --sandbox --model gemini-helium-low --json-schema`) enforcing strict JSON output:
+- **`AUTO_ANSWER` is accepted ONLY when ALL three invariants hold:**
+  1. `decision == "AUTO_ANSWER"`,
+  2. `confidence >= confidence_threshold` (default **`0.85`**), and
+  3. `evidence_quote` is non-empty (exact grounded citation required; speculation is rejected).
+- Otherwise, `ao` escalates smoothly to Human Hybrid HITL.
+
+### Tier 3 — Delivery, Auditability & Human Override
+
+- Every resolution is persisted to **`hitl_resolutions`** (`resolved_by`: `SYSTEM0_ESCALATED | SYSTEM1_AUTO | HUMAN`, `confidence`, `evidence_quote`, `risk_reason`, `overridden_by_human`).
+- On `SYSTEM1_AUTO`, `ao` returns `{ status: "auto_answered", answer, confidence, evidenceQuote }` to the Pod and broadcasts **`hitl.auto_answered`** to the Web UI **`HitlAutoResolvedPanel`**.
+- The human operator can click **Override & Pause** at any time (`POST /api/rooms/{id}/hitl/resolutions/{resId}/override`), which marks `overridden_by_human = 1`, emits **`hitl.overridden`**, cancels the active Pod run immediately, and creates a `WAITING_HITL` checkpoint for explicit correction.
+
+### Path A: Inline & Suspend MCP Tool (`ao_request_hitl` / `ao_ask_human`)
+
+1. When escalated to human review, `HITLCoordinator` caps `wait_sec` to **`min(wait_sec, 55s)`** (default **`45s`**), creates a `WAITING_HITL` `hitl_checkpoints` row, updates room status to `WAITING_HITL`, and broadcasts `hitl.requested` + `room.status` over SSE.
+2. **If you approve within the wait window** in the Web UI (`POST /api/rooms/{id}/decisions`): `waitLoop` unblocks immediately and returns `{ status: "approved" | "rejected", decision, note }` inline to the still-running Pod.
+3. **If the wait window expires**: `ao_request_hitl` / `ao_ask_human` updates `Run.ResumeCursor` (`PausedAtHitlID`, `PausedConvID`) and returns:
    ```json
    {
      "checkpointId": "hitl_...",
@@ -86,12 +109,12 @@ MCP clients typically enforce a ~60s tool-call timeout. `ao` prevents dropped ap
      "message": "Human did not respond within 45s. Session paused at WAITING_HITL... exit cleanly so ao can wake `agy --resume <convId>` on approval."
    }
    ```
-5. **Auto-Resume on Later Approval**: When you click Approve/Reject in the Web UI `HitlResumeBanner` (hours or days later), `HITLCoordinator.Resolve` triggers `Engine.handleAutoResumeHITL`, which spawns:
+4. **Auto-Resume on Later Approval**: When you click Approve/Reject in the Web UI `HitlResumeBanner` (hours or days later), `HITLCoordinator.Resolve` triggers `Engine.handleAutoResumeHITL`, which spawns:
    ```bash
    agy --resume <agyConversationId> -p "[AO HITL RESUME — Checkpoint ...]\nHuman Decision: ...\nNote: ..."
    ```
    and marks the checkpoint `RESUMED`.
 
-### Path B: Stage-Level `hitl_gate`
+### Path B: Stage-Level `hitl_gate` & `watch` Timeout Suspension
 
-When a playbook reaches a `kind: hitl_gate` stage (e.g., before `local_merge`), `runStage` creates a `WAITING_HITL` `HITLCheckpoint`, emits `hitl.requested` and `run.waiting_hitl`, and pauses the DAG cleanly. Approving either via the `HitlResumeBanner` (`POST /api/rooms/{id}/decisions`) or the Room Feed **Approve / Approve & Merge** button (`POST /api/rooms/{id}/approve`) marks pending checkpoints approved, optionally runs `WorkspaceManager.MergeWorktree` (`--no-ff` merge onto `base_branch`), and resumes any remaining downstream stages in the DAG (`DEC-14`).
+When a playbook reaches a `kind: hitl_gate` stage (e.g., before `local_merge`)—or a `watch` stage expires with `on_timeout: suspend`—`runStage` creates a `WAITING_HITL` `HITLCheckpoint`, emits `hitl.requested` and `run.waiting_hitl`, and pauses the DAG cleanly (`ResumeCursor.WatchStageID` saved for `watch` timeouts, unlocking **Retry Watch** or **Skip & Continue**). Approving via `HitlResumeBanner` (`POST /api/rooms/{id}/decisions`) or the Room Feed **Approve / Approve & Merge** button (`POST /api/rooms/{id}/approve`) resolves pending checkpoints, optionally runs `WorkspaceManager.MergeWorktree` (`--no-ff` merge onto `base_branch`), and resumes remaining downstream stages (`DEC-14`).
