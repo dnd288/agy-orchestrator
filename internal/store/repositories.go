@@ -914,6 +914,12 @@ func (s *Store) GetRoomDetail(ctx context.Context, roomID string) (domain.RoomDe
 	if rd.HitlCheckpoints, err = s.ListHITLCheckpoints(ctx, roomID); err != nil {
 		return rd, err
 	}
+	if rd.HitlResolutions, err = s.ListHITLResolutions(ctx, roomID); err != nil {
+		return rd, err
+	}
+	if rd.WatchCursors, err = s.ListWatchCursorsByRoom(ctx, roomID); err != nil {
+		return rd, err
+	}
 	if rd.DecisionGateLogs, err = s.ListDecisionGateLogs(ctx, roomID); err != nil {
 		return rd, err
 	}

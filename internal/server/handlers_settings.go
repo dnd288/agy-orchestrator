@@ -35,11 +35,13 @@ func (s *Server) handleListAgyModels(w http.ResponseWriter, r *http.Request) {
 	models, live := config.DiscoverAgyModels(r.Context(), cfg.AgyBinary)
 	archetypes, _ := playbook.LoadArchetypes()
 	skills, _ := catalog.ListSkills()
+	home, _ := os.UserHomeDir()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"live":       live,
-		"models":     models,
-		"archetypes": archetypes,
-		"skills":     skills,
+		"live":                     live,
+		"hostOrchestratorDefaults": config.ProbeAgyOrchestratorDefaults(home),
+		"models":                   models,
+		"archetypes":               archetypes,
+		"skills":                   skills,
 	})
 }
 

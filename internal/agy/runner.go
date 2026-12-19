@@ -32,6 +32,8 @@ type PodExecRequest struct {
 	Prompt            string
 	Model             string
 	Effort            string
+	Orchestrator      *domain.RoleOrchestratorConfig
+	SettingsJSON      string
 	AgentName         string
 	ResumeConvID      string
 	JSONSchema        string
@@ -459,20 +461,67 @@ func buildAgyArgs(req PodExecRequest, ctx context.Context, bin string) []string 
 	if strings.TrimSpace(req.AgentName) != "" {
 		args = append(args, "--agent", strings.TrimSpace(req.AgentName))
 	}
+
+	orchCfg := req.Orchestrator
+	if orchCfg == nil || !orchCfg.IsActive() {
+		orchCfg = req.PodTicket.Orchestrator
+	}
 	model := strings.TrimSpace(req.Model)
+	if orchCfg != nil && orchCfg.IsActive() && !config.IsOrchestratorModel(model) {
+		if strings.Contains(strings.ToLower(orchCfg.Planner), "carbon") && strings.TrimSpace(orchCfg.Executor) == "" {
+			model = "gemini-pro-orchestrator"
+		} else {
+			model = "gemini-pro-orchestrator-neon"
+		}
+	}
+
 	if model != "" {
 		args = append(args, "--model", model)
 	} else if req.SharedServerAlive || config.ProbeAgySharedServer(ctx, bin) {
 		args = append(args, "--server")
 	}
-	if eff := strings.TrimSpace(req.Effort); eff != "" && !modelHasEffortSuffix(model) {
+	// Standalone --effort never applies when a model suffix encodes effort OR when Orchestrator mode is active.
+	if eff := strings.TrimSpace(req.Effort); eff != "" && !modelHasEffortSuffix(model) && !config.IsOrchestratorModel(model) {
 		args = append(args, "--effort", eff)
+	}
+	if settingsArg := buildAgySettingsJSON(req, orchCfg); settingsArg != "" {
+		args = append(args, "--settings", settingsArg)
 	}
 	if schema := strings.TrimSpace(req.JSONSchema); schema != "" {
 		args = append(args, "--json-schema", schema)
 	}
 	args = append(args, guardrail.ResolveAgyPermissionFlags(req.PodTicket.Guardrails)...)
 	return args
+}
+
+func buildAgySettingsJSON(req PodExecRequest, orchCfg *domain.RoleOrchestratorConfig) string {
+	settingsObj := map[string]any{}
+	if raw := strings.TrimSpace(req.SettingsJSON); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &settingsObj)
+	}
+	if orchCfg != nil && orchCfg.IsActive() {
+		orchMap := map[string]string{}
+		if p := strings.TrimSpace(orchCfg.Planner); p != "" {
+			orchMap["planner"] = p
+		}
+		if ex := strings.TrimSpace(orchCfg.Executor); ex != "" {
+			orchMap["executor"] = ex
+		}
+		if len(orchMap) > 0 {
+			settingsObj["orchestrator"] = orchMap
+		}
+	}
+	if req.PodTicket.Mode == domain.PodModeTeamwork {
+		settingsObj["artifactReviewPolicy"] = "always-proceed"
+	}
+	if len(settingsObj) == 0 {
+		return ""
+	}
+	encoded, err := json.Marshal(settingsObj)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
 }
 
 func modelHasEffortSuffix(model string) bool {

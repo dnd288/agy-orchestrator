@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"agy-orchestrator/internal/config"
+	"agy-orchestrator/internal/domain"
 	"agy-orchestrator/internal/playbook"
 	"agy-orchestrator/internal/runtime"
 	"agy-orchestrator/internal/store"
@@ -166,5 +167,38 @@ stages:
 	pollTxt := pollResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if !strings.Contains(pollTxt, "focus on tests") {
 		t.Fatalf("expected steer text in ao_poll_steer: %s", pollTxt)
+	}
+
+	// 4. ao_create_room with vars + ao_ask_human System 0 escalation & System 1 auto-answer
+	createRoomResp := callMCP(t, srv, 7, "tools/call", map[string]any{
+		"name": "ao_create_room",
+		"arguments": map[string]any{
+			"playbook_id": "controlled-feature-factory",
+			"title":       "MCP Watch & Ask Room",
+			"vars":        map[string]any{"pr_number": 42},
+		},
+	})
+	crTxt := createRoomResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	var crData struct {
+		Room domain.Room `json:"room"`
+	}
+	_ = json.Unmarshal([]byte(crTxt), &crData)
+	if crData.Room.ID == "" || crData.Room.ContextMeta["vars"] == nil {
+		t.Fatalf("expected room vars persisted in ao_create_room: %s", crTxt)
+	}
+
+	// High impact ao_ask_human escalates immediately via System 0 and suspends in 1s wait
+	askHighResp := callMCP(t, srv, 8, "tools/call", map[string]any{
+		"name": "ao_ask_human",
+		"arguments": map[string]any{
+			"room_id":      crData.Room.ID,
+			"question":     "Can I run DB migration?",
+			"impact_level": "high",
+			"wait_sec":     1,
+		},
+	})
+	askHighTxt := askHighResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(askHighTxt, `"resolvedBy": "SYSTEM0_ESCALATED"`) {
+		t.Fatalf("expected SYSTEM0_ESCALATED on high impact ao_ask_human: %s", askHighTxt)
 	}
 }

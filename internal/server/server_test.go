@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -116,4 +117,134 @@ func TestServerHealthPlaybooksSteerAndMCP(t *testing.T) {
 	if !reloadPayload.Reloaded || reloadPayload.PlaybooksLoaded < 2 {
 		t.Fatalf("unexpected reload payload: %+v", reloadPayload)
 	}
+
+	// 6. Watch & HITL Resolution HTTP endpoints
+	watchResp, err := http.Get(ts.URL + "/api/rooms/" + rm.ID + "/watch")
+	if err != nil || watchResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /watch failed: %v", err)
+	}
+	_ = watchResp.Body.Close()
+
+	trigResp, err := http.Post(ts.URL+"/api/rooms/"+rm.ID+"/watch/wait_pr/trigger", "application/json", nil)
+	if err != nil || trigResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /watch/wait_pr/trigger failed: %v", err)
+	}
+	_ = trigResp.Body.Close()
+
+	hres := domain.HITLResolution{
+		ID:            "hres_srv_1",
+		RunID:         run.ID,
+		RoomID:        rm.ID,
+		StageID:       "build",
+		Question:      "Use port 3095?",
+		ImpactLevel:   domain.ImpactLow,
+		ResolvedBy:    domain.HITLResolvedBySystem1Auto,
+		Confidence:    0.91,
+		EvidenceQuote: "SHARED_CONTEXT.md:L2",
+		Answer:        "Yes, port 3095",
+	}
+	if err := st.InsertHITLResolution(context.Background(), &hres); err != nil {
+		t.Fatal(err)
+	}
+	resListResp, err := http.Get(ts.URL + "/api/rooms/" + rm.ID + "/hitl/resolutions")
+	if err != nil || resListResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /hitl/resolutions failed: %v", err)
+	}
+	_ = resListResp.Body.Close()
+
+	ovResp, err := http.Post(ts.URL+"/api/rooms/"+rm.ID+"/hitl/resolutions/"+hres.ID+"/override", "application/json", strings.NewReader(`{"note":"Use port 4000","pause":true}`))
+	if err != nil || ovResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /hitl/resolutions/override failed: err=%v resp=%v", err, ovResp)
+	}
+	var ovData struct {
+		Overridden bool                  `json:"overridden"`
+		Resolution domain.HITLResolution `json:"resolution"`
+		Checkpoint *domain.HITLCheckpoint `json:"checkpoint"`
+	}
+	_ = json.NewDecoder(ovResp.Body).Decode(&ovData)
+	_ = ovResp.Body.Close()
+	if !ovData.Overridden || !ovData.Resolution.OverriddenByHuman || ovData.Checkpoint == nil {
+		t.Fatalf("unexpected override response: %+v", ovData)
+	}
+
+	// 7. GET /api/settings/agy-models + Playbooks CRUD API
+	modelsResp, err := http.Get(ts.URL + "/api/settings/agy-models")
+	if err != nil || modelsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/settings/agy-models failed: %v", err)
+	}
+	var modelsPayload struct {
+		Models []config.AgyModelInfo `json:"models"`
+	}
+	_ = json.NewDecoder(modelsResp.Body).Decode(&modelsPayload)
+	_ = modelsResp.Body.Close()
+	if len(modelsPayload.Models) == 0 {
+		t.Fatalf("expected models list from /api/settings/agy-models")
+	}
+
+	// Save new global playbook via POST /api/playbooks
+	createPayload := map[string]any{
+		"playbook": map[string]any{
+			"apiVersion":    "ao/v1",
+			"id":            "srv-custom-orch",
+			"name":          "Server Custom Orch",
+			"workspaceMode": "git_worktree",
+			"roles": map[string]any{
+				"orch_solver": map[string]any{
+					"label":   "Orch Solver",
+					"mention": "@solver",
+					"orchestrator": map[string]any{
+						"enabled":  true,
+						"planner":  "gemini-4-neon-xhigh",
+						"executor": "gemini-helium-high",
+					},
+				},
+			},
+			"stages": []any{
+				map[string]any{
+					"id":   "boost_run",
+					"kind": "pod",
+					"role": "orch_solver",
+					"pod": map[string]any{
+						"mode":      "boost",
+						"workspace": "inherit",
+					},
+					"prompt": "Solve task",
+				},
+			},
+		},
+	}
+	pbBytes, _ := json.Marshal(createPayload)
+	postPBResp, err := http.Post(ts.URL+"/api/playbooks", "application/json", bytes.NewReader(pbBytes))
+	if err != nil || postPBResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/playbooks failed: err=%v resp=%+v", err, postPBResp)
+	}
+	_ = postPBResp.Body.Close()
+
+	// Update + sync .agents/agents/<role>/agent.md into temp repo via PUT /api/playbooks/{id}
+	projDir := t.TempDir()
+	putPayload, _ := json.Marshal(map[string]any{
+		"repoPath":   projDir,
+		"syncAgents": true,
+		"playbook":   createPayload["playbook"],
+	})
+	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/playbooks/srv-custom-orch", bytes.NewReader(putPayload))
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/playbooks failed: err=%v resp=%+v", err, putResp)
+	}
+	_ = putResp.Body.Close()
+
+	agentRaw, err := os.ReadFile(filepath.Join(projDir, ".agents", "agents", "orch_solver", "agent.md"))
+	if err != nil || !strings.Contains(string(agentRaw), "gemini-pro-orchestrator-neon") {
+		t.Fatalf("expected synced Orchestrator agent.md, got err=%v content=%q", err, string(agentRaw))
+	}
+
+	// Delete global playbook via DELETE /api/playbooks/{id}
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/playbooks/srv-custom-orch", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/playbooks failed: err=%v resp=%+v", err, delResp)
+	}
+	_ = delResp.Body.Close()
 }

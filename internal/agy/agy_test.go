@@ -242,7 +242,8 @@ func TestBuildAgyArgsEffortSuffixGuard(t *testing.T) {
 		{"gemini-4-carbon-high", "medium", false},
 		{"gemini-4-hydrogen-low", "high", false},
 		{"claude-sonnet-5-5-high", "high", false},
-		{"gemini-pro-orchestrator-neon", "medium", true},
+		{"gemini-pro-orchestrator-neon", "medium", false},
+		{"gemini-pro-orchestrator", "high", false},
 		{"", "low", true},
 	}
 	for _, tc := range cases {
@@ -256,5 +257,137 @@ func TestBuildAgyArgsEffortSuffixGuard(t *testing.T) {
 		if hasEff != tc.wantEffort {
 			t.Fatalf("model=%q effort=%q: got hasEff=%v want %v (args=%v)", tc.model, tc.effort, hasEff, tc.wantEffort, args)
 		}
+	}
+}
+
+func TestBuildAgyArgsOrchestratorAndTeamworkSettings(t *testing.T) {
+	ctx := context.Background()
+	args := buildAgyArgs(PodExecRequest{
+		Prompt: "solve carefully",
+		Effort: "high", // must be suppressed for Orchestrator
+		Orchestrator: &domain.RoleOrchestratorConfig{
+			Enabled:  true,
+			Planner:  "gemini-4-neon-xhigh",
+			Executor: "gemini-helium-high",
+		},
+		PodTicket: domain.PodTicket{
+			Mode:              domain.PodModeTeamwork,
+			TeamworkIntegrity: domain.TeamworkIntegrityDemo,
+		},
+	}, ctx, "false")
+
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--model gemini-pro-orchestrator-neon") {
+		t.Fatalf("expected orchestrator model selected automatically, got %v", args)
+	}
+	if strings.Contains(joined, "--effort") {
+		t.Fatalf("expected standalone --effort omitted for Orchestrator, got %v", args)
+	}
+	var settingsArg string
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "--settings" {
+			settingsArg = args[i+1]
+		}
+	}
+	if settingsArg == "" {
+		t.Fatalf("expected --settings flag emitted, got %v", args)
+	}
+	var decoded struct {
+		ArtifactReviewPolicy string `json:"artifactReviewPolicy"`
+		Orchestrator         struct {
+			Planner  string `json:"planner"`
+			Executor string `json:"executor"`
+		} `json:"orchestrator"`
+	}
+	if err := json.Unmarshal([]byte(settingsArg), &decoded); err != nil {
+		t.Fatalf("unmarshal --settings JSON %q: %v", settingsArg, err)
+	}
+	if decoded.Orchestrator.Planner != "gemini-4-neon-xhigh" || decoded.Orchestrator.Executor != "gemini-helium-high" {
+		t.Fatalf("unexpected orchestrator settings: %+v", decoded.Orchestrator)
+	}
+	if decoded.ArtifactReviewPolicy != "always-proceed" {
+		t.Fatalf("expected artifactReviewPolicy=always-proceed for teamwork, got %+v", decoded)
+	}
+}
+
+func TestCompilePodBoostAndTeamworkPrompts(t *testing.T) {
+	c := NewCompiler()
+	pb := playbook.Playbook{
+		APIVersion: "ao/v1",
+		ID:         "p_modes",
+		Roles: map[string]playbook.Role{
+			"solver": {
+				Label:   "Solver",
+				Mention: "@solver",
+				Model:   "gemini-4-neon-high", // normalized dynamically by EffectiveModel
+				Effort:  "high",
+				Orchestrator: &domain.RoleOrchestratorConfig{
+					Enabled:  true,
+					Planner:  "gemini-4-neon-xhigh",
+					Executor: "gemini-helium-high",
+				},
+			},
+		},
+	}
+
+	agentMD := RenderAgentMarkdown("solver", pb.Roles["solver"])
+	if !strings.Contains(agentMD, "model: gemini-pro-orchestrator-neon") || !strings.Contains(agentMD, "planner=gemini-4-neon-xhigh executor=gemini-helium-high") {
+		t.Fatalf("unexpected Orchestrator agent.md:\n%s", agentMD)
+	}
+
+	boostDir := t.TempDir()
+	boostRes, err := c.CompilePod(CompileOptions{
+		WorkDir:  boostDir,
+		Room:     domain.Room{ID: "rm_b", Title: "Fix Race"},
+		Playbook: pb,
+		Ticket: domain.PodTicket{
+			ID:           "pod_b",
+			RunID:        "run_b",
+			StageID:      "boost_solve",
+			RoleID:       "solver",
+			Mode:         domain.PodModeBoost,
+			Workspace:    domain.AgyWorkspaceInherit,
+			Orchestrator: pb.Roles["solver"].Orchestrator,
+			Prompt:       "Fix concurrency bug",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePod boost: %v", err)
+	}
+	if !strings.HasPrefix(boostRes.EffectivePromptMD, "/boost Fix Race") {
+		t.Fatalf("expected /boost prefix first, got:\n%s", boostRes.EffectivePromptMD)
+	}
+	if !strings.Contains(boostRes.EffectivePromptMD, "Dual-Model Orchestrator") {
+		t.Fatalf("expected Orchestrator identity note in effective prompt")
+	}
+
+	twDir := t.TempDir()
+	twRes, err := c.CompilePod(CompileOptions{
+		WorkDir:  twDir,
+		Room:     domain.Room{ID: "rm_tw", Title: "Ship Feature"},
+		Playbook: pb,
+		Ticket: domain.PodTicket{
+			ID:                "pod_tw",
+			RunID:             "run_tw",
+			StageID:           "tw_stage",
+			RoleID:            "solver",
+			Mode:              domain.PodModeTeamwork,
+			Workspace:         domain.AgyWorkspaceInherit,
+			TeamworkIntegrity: domain.TeamworkIntegrityBenchmark,
+			Orchestrator:      pb.Roles["solver"].Orchestrator,
+			Prompt:            "Deliver milestone",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePod teamwork: %v", err)
+	}
+	if !strings.HasPrefix(twRes.EffectivePromptMD, "/teamwork Ship Feature") {
+		t.Fatalf("expected /teamwork prefix first, got:\n%s", twRes.EffectivePromptMD)
+	}
+	if !strings.Contains(twRes.EffectivePromptMD, twDir) || !strings.Contains(twRes.EffectivePromptMD, "integrity_mode: benchmark") {
+		t.Fatalf("expected pinned WorkDir + benchmark integrity inside teamwork prompt:\n%s", twRes.EffectivePromptMD)
+	}
+	if gotTier := mapModelToWorkflowTier("gemini-helium-low"); gotTier != "flash_lite" {
+		t.Fatalf("expected gemini-helium-low mapped to flash_lite, got %q", gotTier)
 	}
 }

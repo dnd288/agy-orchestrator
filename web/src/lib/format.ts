@@ -25,12 +25,14 @@ export function formatTimeShort(iso?: string): string {
 export function statusDotClass(status: string): string {
   switch (status.toUpperCase()) {
     case "RUNNING":
+    case "WATCHING":
       return "bg-[var(--status-running)] wm-sse-pulse";
     case "WAITING_HITL":
     case "NEEDS_HITL":
     case "MUST_FIX":
     case "RISK":
     case "FALLBACK":
+    case "SYSTEM0_ESCALATED":
       return "bg-[var(--status-warn)]";
     case "APPROVED":
     case "MERGED":
@@ -38,6 +40,8 @@ export function statusDotClass(status: string): string {
     case "COMPLETED":
     case "FIXED":
     case "RESUMED":
+    case "TRIGGERED":
+    case "SYSTEM1_AUTO":
     case "OK":
       return "bg-[var(--status-pass)]";
     case "FAILED":
@@ -54,16 +58,21 @@ export function statusDotClass(status: string): string {
 export function statusTextClass(status: string): string {
   switch (status.toUpperCase()) {
     case "RUNNING":
+    case "WATCHING":
       return "text-[var(--status-running)]";
     case "WAITING_HITL":
+    case "SYSTEM0_ESCALATED":
       return "text-[var(--status-warn)]";
     case "FAILED":
     case "REJECTED":
+    case "TIMED_OUT":
       return "text-[var(--status-fail)]";
     case "APPROVED":
     case "MERGED":
     case "COMPLETED":
     case "SUCCEEDED":
+    case "TRIGGERED":
+    case "SYSTEM1_AUTO":
       return "text-[var(--fg-secondary)]";
     default:
       return "text-[var(--fg-tertiary)]";
@@ -74,6 +83,16 @@ export function statusLabel(status: string): string {
   switch (status.toUpperCase()) {
     case "RUNNING":
       return "Running";
+    case "WATCHING":
+      return "Watching";
+    case "TRIGGERED":
+      return "Triggered";
+    case "SYSTEM1_AUTO":
+      return "Auto-Answered";
+    case "SYSTEM0_ESCALATED":
+      return "Sys0 Escalated";
+    case "TIMED_OUT":
+      return "Timed Out";
     case "WAITING_HITL":
       return "Waiting HITL";
     case "APPROVED":

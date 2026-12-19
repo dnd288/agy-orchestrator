@@ -14,7 +14,7 @@ import (
 
 // AgyDecisionEvaluator is the Zero-Key System 1 evaluator:
 // 1. Evaluates crisp deterministic signals (guardrail reports / exit codes) in 0ms when structured JSON is unambiguous.
-// 2. Otherwise classifies via lightweight `agy --sandbox --model gemini-4-hydrogen-low --json-schema`.
+// 2. Otherwise classifies via lightweight `agy --sandbox --model gemini-helium-low --json-schema`.
 type AgyDecisionEvaluator struct {
 	Runner     *agy.PodRunner
 	BinaryPath string
@@ -27,7 +27,7 @@ func NewAgyDecisionEvaluator(runner *agy.PodRunner, binaryPath, model string) *A
 		runner = agy.NewPodRunner(nil)
 	}
 	if strings.TrimSpace(model) == "" {
-		model = "gemini-4-hydrogen-low"
+		model = "gemini-helium-low"
 	}
 	return &AgyDecisionEvaluator{
 		Runner:     runner,

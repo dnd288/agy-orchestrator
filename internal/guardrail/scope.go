@@ -158,6 +158,7 @@ func RollbackPaths(ctx context.Context, workDir string, statusMap map[string]str
 func isAoInternalRuntimePath(p string) bool {
 	p = filepath.ToSlash(strings.TrimSpace(p))
 	return strings.HasPrefix(p, ".ao/runtime/") ||
+		strings.HasPrefix(p, ".ao/artifacts/") ||
 		strings.HasPrefix(p, ".ao/workflows/") ||
 		p == ".ao/swarm_brief.md" ||
 		p == ".agents/rules/ao-pod-contract.md"

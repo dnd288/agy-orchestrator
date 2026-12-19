@@ -16,7 +16,7 @@ import (
 func (s *Server) isGovernanceTool(name string) bool {
 	switch name {
 	case "ao_run_gate", "ao_decision_gate", "ao_write_artifact", "ao_add_finding", "ao_resolve_finding",
-		"ao_request_hitl", "ao_poll_steer", "ao_post_message", "ao_get_shared_context",
+		"ao_request_hitl", "ao_ask_human", "ao_poll_steer", "ao_post_message", "ao_get_shared_context",
 		"ao_update_shared_context", "ao_list_evidence", "ao_read_evidence":
 		return true
 	default:
@@ -109,19 +109,46 @@ func (s *Server) governanceToolSpecs() []toolSpec {
 		},
 		{
 			Name:        "ao_request_hitl",
-			Description: "Request Human-In-The-Loop approval (Hybrid: waits up to wait_sec max 55s inline; otherwise returns suspended_waiting_hitl and wakes `agy --resume` upon Web UI approval).",
+			Description: "Request Human-In-The-Loop approval (3-tier escalation funnel: System 0 policy -> System 1 auto-answer from Parent Context -> Hybrid <=45s wait & agy --resume).",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"room_id", "title", "question_md"},
 				"properties": map[string]any{
-					"room_id":         map[string]any{"type": "string"},
-					"run_id":          map[string]any{"type": "string"},
-					"pod_ticket_id":   map[string]any{"type": "string"},
-					"conversation_id": map[string]any{"type": "string"},
-					"title":           map[string]any{"type": "string"},
-					"question_md":     map[string]any{"type": "string"},
-					"options":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"wait_sec":        map[string]any{"type": "integer"},
+					"room_id":             map[string]any{"type": "string"},
+					"run_id":              map[string]any{"type": "string"},
+					"stage_id":            map[string]any{"type": "string"},
+					"pod_ticket_id":       map[string]any{"type": "string"},
+					"conversation_id":     map[string]any{"type": "string"},
+					"title":               map[string]any{"type": "string"},
+					"question_md":         map[string]any{"type": "string"},
+					"context_files":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"impact_level":        map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "irreversible"}},
+					"options":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"wait_sec":            map[string]any{"type": "integer"},
+					"disable_auto_answer": map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "ao_ask_human",
+			Description: "Ask a clarifying or approval question through ao's 3-Tier Auto-Answer Escalation Funnel (System 0 hard guardrails -> System 1 Parent Context triage with evidence quote -> Hybrid Human HITL).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"room_id", "question"},
+				"properties": map[string]any{
+					"room_id":             map[string]any{"type": "string"},
+					"run_id":              map[string]any{"type": "string"},
+					"stage_id":            map[string]any{"type": "string"},
+					"pod_ticket_id":       map[string]any{"type": "string"},
+					"conversation_id":     map[string]any{"type": "string"},
+					"title":               map[string]any{"type": "string"},
+					"question":            map[string]any{"type": "string"},
+					"question_md":         map[string]any{"type": "string"},
+					"context_files":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"impact_level":        map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "irreversible"}},
+					"options":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"wait_sec":            map[string]any{"type": "integer"},
+					"disable_auto_answer": map[string]any{"type": "boolean"},
 				},
 			},
 		},
@@ -335,19 +362,25 @@ func (s *Server) dispatchGovernanceTool(ctx context.Context, name string, args m
 		}
 		return toolJSON(map[string]any{"findingId": fid, "status": status})
 
-	case "ao_request_hitl":
+	case "ao_request_hitl", "ao_ask_human":
 		if s.opts.Engine == nil {
 			return toolErr("engine unavailable")
 		}
-		res, err := s.opts.Engine.HITL().RequestHITL(ctx, runtime.HITLRequest{
+		disableAuto, _ := args["disable_auto_answer"].(bool)
+		question := firstNonEmpty(strArg(args, "question_md"), strArg(args, "question"))
+		res, err := s.opts.Engine.HITL().ResolveQuestion(ctx, runtime.HITLRequest{
 			RoomID:            strArg(args, "room_id"),
 			RunID:             strArg(args, "run_id"),
+			StageID:           strArg(args, "stage_id"),
 			PodTicketID:       strArg(args, "pod_ticket_id"),
 			AgyConversationID: strArg(args, "conversation_id"),
 			Title:             strArg(args, "title"),
-			QuestionMD:        strArg(args, "question_md"),
+			QuestionMD:        question,
+			ContextFiles:      strSliceArg(args, "context_files"),
+			ImpactLevel:       strArg(args, "impact_level"),
 			Options:           strSliceArg(args, "options"),
 			WaitSec:           intArg(args, "wait_sec", 45),
+			DisableAutoAnswer: disableAuto,
 		})
 		if err != nil {
 			return toolErr("request HITL: %v", err)

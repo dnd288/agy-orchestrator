@@ -24,8 +24,9 @@ export function getInitials(name?: string): string {
 
 export function getModelFamily(model?: string): string {
   const m = (model || "").toLowerCase();
+  if (m.includes("orchestrator")) return "orchestrator";
   if (m.includes("claude")) return "claude";
-  if (m.includes("gemini") || m.includes("neon") || m.includes("carbon") || m.includes("hydrogen")) return "gemini";
+  if (m.includes("gemini") || m.includes("neon") || m.includes("carbon") || m.includes("hydrogen") || m.includes("helium")) return "gemini";
   if (m.includes("deepseek")) return "deepseek";
   if (m.includes("glm")) return "glm";
   if (m.includes("human")) return "human";
@@ -34,7 +35,10 @@ export function getModelFamily(model?: string): string {
 
 export function shortModelName(model?: string): string {
   if (!model) return "agy default";
-  return model.replace(/^models\//, "");
+  return model
+    .replace(/^models\//, "")
+    .replace(/^gemini-pro-orchestrator-neon$/, "orchestrator-neon")
+    .replace(/^gemini-pro-orchestrator$/, "orchestrator-carbon");
 }
 
 export const RoleTag: React.FC<{

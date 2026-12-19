@@ -167,21 +167,30 @@ func (e *Engine) runSinglePodAttempt(
 	// omit sharedMD here because RenderEffectivePrompt renders opts.SharedContextMD in "## Shared Context".
 	renderedPrompt := RenderPromptTemplate(rawPrompt, rm, st.artifactsSnapshot(), "", feedback)
 
+	twIntegrity := ""
+	if stage.Pod != nil {
+		twIntegrity = strings.TrimSpace(stage.Pod.TeamworkIntegrity)
+	}
+	effModel := firstNonEmpty(role.EffectiveModel(), "gemini-4-neon-high")
+	effEffort := role.EffectiveEffort()
+
 	ticket := domain.PodTicket{
-		ID:          domain.NewID("pod"),
-		RoomID:      rm.ID,
-		RunID:       st.runID,
-		StageExecID: stageExecID,
-		StageID:     stage.ID,
-		RoleID:      roleID,
-		Mode:        mode,
-		Workspace:   wsMode,
-		Model:       firstNonEmpty(role.Model, "gemini-4-neon-high"),
-		Effort:      strings.TrimSpace(role.Effort),
-		WorkerRoles: workerRoles,
-		Prompt:      renderedPrompt,
-		Guardrails:  guard,
-		Status:      domain.AttemptRunning,
+		ID:                domain.NewID("pod"),
+		RoomID:            rm.ID,
+		RunID:             st.runID,
+		StageExecID:       stageExecID,
+		StageID:           stage.ID,
+		RoleID:            roleID,
+		Mode:              mode,
+		Workspace:         wsMode,
+		Model:             effModel,
+		Effort:            effEffort,
+		Orchestrator:      role.Orchestrator,
+		TeamworkIntegrity: twIntegrity,
+		WorkerRoles:       workerRoles,
+		Prompt:            renderedPrompt,
+		Guardrails:        guard,
+		Status:            domain.AttemptRunning,
 	}
 	_ = e.store.CreatePodTicket(ctx, &ticket)
 	e.emitEvent(domain.SSEEvent{Type: "pod.started", RoomID: rm.ID, Payload: ticket})
@@ -250,6 +259,7 @@ func (e *Engine) runSinglePodAttempt(
 		Prompt:           compiled.EffectivePromptMD,
 		Model:            ticket.Model,
 		Effort:           ticket.Effort,
+		Orchestrator:     ticket.Orchestrator,
 		AgentName:        agentFlag,
 		JSONSchema:       stage.OutputSchema,
 		EnableStdinSteer: stage.Pod == nil || !guard.ReadOnly,

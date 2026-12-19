@@ -291,17 +291,25 @@ name: Feature Factory
 workspace_mode: git_worktree   # git_worktree | project_dir | scratch_ro
 orchestrator:
   enabled: true
-  model: gemini-4-hydrogen-low
+  model: gemini-helium-low      # Prefer gemini-helium-* over gemini-4-hydrogen-* for small/fast tasks
 roles:
   intake:
     archetype: intake-auditor   # intake-auditor | pod-coordinator | scoped-builder | neutral-reviewer | final-verifier | domain-researcher
     model: gemini-4-carbon-high
     read_only: true
     skills: [ao-pod-discipline]
+  coordinator:
+    archetype: pod-coordinator
+    model: gemini-pro-orchestrator-neon
+    orchestrator:
+      enabled: true
+      planner: gemini-4-neon-high     # Gemini Neon/Carbon or Claude Opus
+      executor: gemini-helium-high    # Gemini Helium (preferred), Neon, or Claude Sonnet
+    skills: [ao-pod-discipline, ao-workflow-orchestration]
   builder:
     archetype: scoped-builder
     model: gemini-4-neon-high
-    effort: high                # none|low|medium|high|xhigh|max
+    effort: high                # none|low|medium|high|xhigh|max (single-model only)
     skills: [ao-pod-discipline]
   reviewer:
     archetype: neutral-reviewer
@@ -310,11 +318,12 @@ roles:
     skills: [ao-pod-discipline, ao-adversarial-review]
 stages:
   - id: build
-    kind: pod                   # pod | command_gate | decision_gate | review_loop | supervisor | hitl_gate
+    kind: pod                   # pod | command_gate | decision_gate | review_loop | supervisor | hitl_gate | watch
     role: builder
     pod:
-      mode: workflow            # single | subagent | workflow | swarm
+      mode: workflow            # single | subagent | workflow | swarm | boost | teamwork
       workspace: share          # inherit | share | branch
+      teamwork_integrity: development # development | demo | benchmark (when mode=teamwork)
       worker_roles: [builder]
       max_retries: 2
       guardrails:
@@ -326,6 +335,17 @@ stages:
         max_turns: 8
         max_subagents: 4
         verify_commands: ["go test ./..."]
+  - id: wait_feedback
+    kind: watch                 # 0-token System 0 async gate
+    watch:
+      command: "gh pr view {{vars.pr_number}} --json reviews,statusCheckRollup"
+      interval: 30s
+      timeout: 4h
+      max_polls: 480
+      item_key_path: "reviews.#.id"
+      trigger_when: "len(new_items) > 0 || statusCheckRollup.state == 'FAILURE'"
+      mode: once                # once | loop
+      on_timeout: suspend       # suspend | fail | skip
 ` + "```")
 }
 

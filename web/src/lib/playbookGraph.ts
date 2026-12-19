@@ -1,4 +1,5 @@
-import type { Playbook, PlaybookRole, PlaybookStage, PodGuardrails } from "../types";
+import type { Playbook, PlaybookRole, PlaybookStage, PodGuardrails, RoleOrchestratorConfig, WatchConfig, WatchCursor } from "../types";
+import { isOrchestratorRole } from "./orchestratorPresets";
 
 export type PlaybookGraphMode = "workflow" | "roles";
 
@@ -13,18 +14,23 @@ export interface PlaybookGraphNodeData extends Record<string, unknown> {
   archetype?: string;
   model?: string;
   effort?: string;
+  orchestrator?: RoleOrchestratorConfig;
   podMode?: string;
+  teamworkIntegrity?: string;
   workspace?: string;
   workerRoles?: string[];
   guardrailBadges: string[];
   readOnly?: boolean;
   skillsCount?: number;
   producesArtifact?: string;
+  watch?: WatchConfig;
+  watchCursor?: WatchCursor;
+  onTriggerWatch?: (stageId: string) => void;
 }
 
 export interface PlaybookGraphNode {
   id: string;
-  type: "stageNode" | "roleNode";
+  type: "stageNode" | "roleNode" | "watchNode";
   position: { x: number; y: number };
   data: PlaybookGraphNodeData;
 }
@@ -57,7 +63,8 @@ const MARGIN_Y = 32;
 export function extractGuardrailBadges(
   guardrails?: PodGuardrails,
   role?: PlaybookRole,
-  stageKind?: string
+  stageKind?: string,
+  podMode?: string
 ): string[] {
   const badges: string[] = [];
   const push = (tag: string) => {
@@ -65,8 +72,18 @@ export function extractGuardrailBadges(
       badges.push(tag);
     }
   };
-  if (guardrails?.readOnly || role?.readOnly) {
+  if (guardrails?.readOnly || role?.readOnly || stageKind === "watch") {
     push("RO");
+  }
+  if (stageKind === "watch") {
+    push("0-tok");
+  }
+  if (podMode === "boost") {
+    push("Boost");
+  } else if (podMode === "teamwork") {
+    push("Teamwork");
+  } else if (isOrchestratorRole(role)) {
+    push("Orch");
   }
   if (
     (guardrails?.allowedPaths && guardrails.allowedPaths.length > 0) ||
@@ -140,7 +157,11 @@ function makeEdge(
   return edge;
 }
 
-function buildWorkflowGraph(playbook: Playbook): PlaybookGraphResult {
+function buildWorkflowGraph(
+  playbook: Playbook,
+  liveWatchByStage?: Map<string, WatchCursor>,
+  onTriggerWatch?: (stageId: string) => void
+): PlaybookGraphResult {
   const stages = playbook.stages ?? [];
   const roles = playbook.roles ?? {};
   const byId = new Map<string, PlaybookStage>();
@@ -206,9 +227,10 @@ function buildWorkflowGraph(playbook: Playbook): PlaybookGraphResult {
       const x = MARGIN_X + col * (NODE_WIDTH + COL_GAP);
       const y = startY + rowIdx * (NODE_HEIGHT + ROW_GAP);
 
+      const isWatch = st.kind === "watch";
       nodes.push({
         id: st.id,
-        type: "stageNode",
+        type: isWatch ? "watchNode" : "stageNode",
         position: { x, y },
         data: {
           mode: "workflow",
@@ -221,12 +243,17 @@ function buildWorkflowGraph(playbook: Playbook): PlaybookGraphResult {
           archetype: role?.archetype,
           model: role?.model || playbook.orchestrator?.model,
           effort: role?.effort,
+          orchestrator: role?.orchestrator,
           podMode: st.pod?.mode || (st.kind === "pod" ? "single" : undefined),
+          teamworkIntegrity: st.pod?.teamworkIntegrity,
           workspace: st.pod?.workspace,
           workerRoles: st.pod?.workerRoles || st.allowedWorkers,
-          guardrailBadges: extractGuardrailBadges(st.pod?.guardrails, role, st.kind),
-          readOnly: Boolean(st.pod?.guardrails?.readOnly || role?.readOnly),
-          producesArtifact: st.producesArtifact || st.targetArtifact,
+          guardrailBadges: extractGuardrailBadges(st.pod?.guardrails, role, st.kind, st.pod?.mode),
+          readOnly: Boolean(st.pod?.guardrails?.readOnly || role?.readOnly || isWatch),
+          producesArtifact: st.producesArtifact || st.targetArtifact || (isWatch ? `${st.id}_delta` : undefined),
+          watch: st.watch,
+          watchCursor: liveWatchByStage?.get(st.id),
+          onTriggerWatch,
         },
       });
     });
@@ -246,6 +273,9 @@ function buildWorkflowGraph(playbook: Playbook): PlaybookGraphResult {
     const deps = depsOf.get(st.id) ?? [];
     for (const dep of deps) {
       addUniqueEdge(makeEdge(`e-dep-${dep}-${st.id}`, dep, st.id, "normal", st.when ? "cond" : undefined));
+    }
+    if (st.watch?.onTrigger && st.watch.onTrigger !== "continue" && byId.has(st.watch.onTrigger)) {
+      addUniqueEdge(makeEdge(`e-watch-${st.id}-${st.watch.onTrigger}`, st.id, st.watch.onTrigger, "pass", "trigger"));
     }
     if (st.onPass && st.onPass !== "continue" && byId.has(st.onPass)) {
       addUniqueEdge(makeEdge(`e-pass-${st.id}-${st.onPass}`, st.id, st.onPass, "pass", "pass"));
@@ -313,7 +343,7 @@ function buildRolesGraph(playbook: Playbook): PlaybookGraphResult {
     const rid = resolveStageRoleId(st);
     if (!rid) continue;
     const role = roles[rid];
-    const badges = extractGuardrailBadges(st.pod?.guardrails, role, st.kind);
+    const badges = extractGuardrailBadges(st.pod?.guardrails, role, st.kind, st.pod?.mode);
     const prev = roleGuardrails.get(rid) ?? [];
     for (const b of badges) {
       if (!prev.includes(b) && prev.length < 4) prev.push(b);
@@ -346,6 +376,7 @@ function buildRolesGraph(playbook: Playbook): PlaybookGraphResult {
           archetype: role.archetype,
           model: role.model,
           effort: role.effort,
+          orchestrator: role.orchestrator,
           readOnly: Boolean(role.readOnly),
           skillsCount: role.skills?.length ?? 0,
           guardrailBadges: badges,
@@ -398,9 +429,14 @@ function buildRolesGraph(playbook: Playbook): PlaybookGraphResult {
   return { mode: "roles", nodes, edges };
 }
 
-export function buildPlaybookFlowGraph(playbook: Playbook, mode: PlaybookGraphMode): PlaybookGraphResult {
+export function buildPlaybookFlowGraph(
+  playbook: Playbook,
+  mode: PlaybookGraphMode,
+  liveWatchByStage?: Map<string, WatchCursor>,
+  onTriggerWatch?: (stageId: string) => void
+): PlaybookGraphResult {
   if (mode === "roles") {
     return buildRolesGraph(playbook);
   }
-  return buildWorkflowGraph(playbook);
+  return buildWorkflowGraph(playbook, liveWatchByStage, onTriggerWatch);
 }

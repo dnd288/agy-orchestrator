@@ -28,48 +28,51 @@ export const DebateMatrix: React.FC<{
 
   if (findings.length === 0) {
     return (
-      <div className="p-8 text-center text-[13px] text-[var(--fg-tertiary)]">
+      <div className="p-8 text-center text-[13px] text-[var(--fg-muted)]">
         No adversarial review findings recorded for this room yet.
       </div>
     );
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+    <div className="flex-1 overflow-y-auto p-3 sm:p-6">
       <div className="mx-auto max-w-[var(--wm-thread-max-w)] space-y-3">
-        {error ? <div className="text-[12px] font-mono text-[var(--status-fail)]">{error}</div> : null}
+        {error ? <div className="text-[12px] font-mono text-[var(--status-fail-fg)]">{error}</div> : null}
 
         {findings.map((f) => {
           const isOpen = f.status === "OPEN" || f.status === "NEEDS_HITL" || f.status === "MUST_FIX";
           const isBusy = busyId === f.id;
+          const isCrit =
+            f.severity === "HALLUCINATION" ||
+            f.severity === "MUST_FIX" ||
+            f.severity === "CRITICAL" ||
+            f.severity === "HIGH";
           return (
-            <div
-              key={f.id}
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
+            <div key={f.id} className="wm-gov-card p-3.5 sm:p-4 space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
                   <AlertTriangle
-                    className={`w-4 h-4 shrink-0 ${
-                      f.severity === "HALLUCINATION" ||
-                      f.severity === "MUST_FIX" ||
-                      f.severity === "CRITICAL" ||
-                      f.severity === "HIGH"
-                        ? "text-[var(--status-fail)]"
-                        : "text-[var(--status-warn)]"
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      isCrit ? "text-[var(--status-fail-fg)]" : "text-[var(--status-warn-fg)]"
                     }`}
                   />
-                  <span className="text-[13.5px] font-semibold text-[var(--fg-strong)]">{f.title}</span>
-                  <span className="text-[11px] font-mono text-[var(--fg-tertiary)]">
-                    {f.artifactKey} v{f.artifactVersion}
-                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-[var(--fg-strong)]">{f.title}</div>
+                    <div className="text-[11px] font-mono text-[var(--fg-muted)]">
+                      {f.artifactKey} v{f.artifactVersion}
+                    </div>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[10.5px] font-mono text-[var(--fg-secondary)]">
-                    {f.severity} · {f.humanVerdict || f.status}
-                  </span>
-                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full border text-[10.5px] font-mono shrink-0 ${
+                    isCrit
+                      ? "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--fg-secondary)]"
+                  }`}
+                >
+                  {f.severity} · {f.humanVerdict || f.status}
+                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-mono text-[var(--fg-secondary)]">
@@ -84,14 +87,14 @@ export const DebateMatrix: React.FC<{
               </div>
 
               {isOpen ? (
-                <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
+                <div className="pt-2.5 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
                   <button
                     type="button"
                     disabled={isBusy}
                     onClick={() => resolve(f.id, "ACCEPTED", f.optionALabel)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--cta-bg)] text-[var(--cta-fg)] hover:bg-[var(--cta-hover)] text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] sm:min-h-[32px] rounded-md bg-[var(--accent)] text-[var(--accent-on)] hover:bg-[var(--accent-hover)] text-[12px] font-medium cursor-pointer disabled:opacity-50"
                   >
-                    <Check className="w-3 h-3" />
+                    <Check className="w-3.5 h-3.5" />
                     Accept {f.optionALabel ? `(${f.optionALabel})` : ""}
                   </button>
                   {f.optionBLabel ? (
@@ -99,7 +102,7 @@ export const DebateMatrix: React.FC<{
                       type="button"
                       disabled={isBusy}
                       onClick={() => resolve(f.id, "ACCEPTED", f.optionBLabel)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:bg-[var(--bg-surface-hover)] text-[11.5px] cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] sm:min-h-[32px] rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:bg-[var(--bg-surface-hover)] text-[12px] cursor-pointer disabled:opacity-50"
                     >
                       Pick {f.optionBLabel}
                     </button>
@@ -108,14 +111,14 @@ export const DebateMatrix: React.FC<{
                     type="button"
                     disabled={isBusy}
                     onClick={() => resolve(f.id, "DISMISSED")}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--border-subtle)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] text-[11.5px] cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] sm:min-h-[32px] rounded-md border border-[var(--border-subtle)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] text-[12px] cursor-pointer disabled:opacity-50"
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3.5 h-3.5" />
                     Dismiss
                   </button>
                 </div>
               ) : f.resolutionNote ? (
-                <div className="pt-1.5 text-[11.5px] font-mono text-[var(--fg-tertiary)]">
+                <div className="pt-1.5 text-[11.5px] font-mono text-[var(--fg-muted)]">
                   Verdict note: {f.resolutionNote}
                 </div>
               ) : null}

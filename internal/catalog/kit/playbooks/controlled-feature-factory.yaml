@@ -7,7 +7,7 @@ workspace_mode: git_worktree
 
 orchestrator:
   enabled: true
-  model: gemini-4-hydrogen-low
+  model: gemini-helium-low
   max_context_bytes: 16384
   timeout_ms: 25000
 
@@ -32,8 +32,11 @@ roles:
     archetype: pod-coordinator
     label: Pod Coordinator
     mention: "@coordinator"
-    model: gemini-4-neon-high
-    effort: high
+    model: gemini-pro-orchestrator-neon
+    orchestrator:
+      enabled: true
+      planner: gemini-4-neon-high
+      executor: gemini-helium-high
     skills: [ao-pod-discipline, ao-workflow-orchestration]
     can_write_artifacts: [implementation_dossier]
 

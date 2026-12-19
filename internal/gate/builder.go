@@ -37,7 +37,7 @@ func ResolveDecisionEvaluator(cfg *config.Config, runner *agy.PodRunner, preferr
 	if cfg != nil && strings.TrimSpace(cfg.AgyBinary) != "" {
 		bin = cfg.AgyBinary
 	}
-	return NewAgyDecisionEvaluator(runner, bin, "gemini-4-hydrogen-low")
+	return NewAgyDecisionEvaluator(runner, bin, "gemini-helium-low")
 }
 
 func ResolveSystem2Completer(cfg *config.Config, runner *agy.PodRunner, preferredModel string) *System2Completer {
@@ -64,7 +64,7 @@ func ResolveSystem2Completer(cfg *config.Config, runner *agy.PodRunner, preferre
 	}
 	model := strings.TrimSpace(preferredModel)
 	if model == "" {
-		model = "gemini-4-hydrogen-low"
+		model = "gemini-helium-low"
 	}
 	return &System2Completer{
 		BackendName: "zero-key:agy",

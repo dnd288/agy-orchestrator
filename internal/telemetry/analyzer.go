@@ -53,7 +53,8 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 		}
 
 		if sp.SpanKind == domain.SpanKindPod || sp.SpanKind == domain.SpanKindAttempt ||
-			sp.SpanKind == domain.SpanKindSystem0Gate || sp.SpanKind == domain.SpanKindSystem1Router ||
+			sp.SpanKind == domain.SpanKindSystem0Gate || sp.SpanKind == domain.SpanKindSystem0Watch ||
+			sp.SpanKind == domain.SpanKindSystem1Router || sp.SpanKind == domain.SpanKindSystem1HITLTriage ||
 			sp.SpanKind == domain.SpanKindPMCurate || sp.SpanKind == domain.SpanKindGuardrail {
 			kpis.SumSpanDurationMs += sp.DurationMs
 			leafWorkSpans = append(leafWorkSpans, sp)
@@ -69,10 +70,10 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 		}
 
 		switch sp.SpanKind {
-		case domain.SpanKindSystem0Gate:
+		case domain.SpanKindSystem0Gate, domain.SpanKindSystem0Watch:
 			kpis.System0GateCount++
 			sys01SpanIDs = append(sys01SpanIDs, sp.ID)
-		case domain.SpanKindSystem1Router:
+		case domain.SpanKindSystem1Router, domain.SpanKindSystem1HITLTriage:
 			kpis.System1FastHops++
 			sys01SpanIDs = append(sys01SpanIDs, sp.ID)
 		case domain.SpanKindLeadRound:

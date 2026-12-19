@@ -12,14 +12,45 @@ func TestParseAgyModelsOutput(t *testing.T) {
 	if len(models) != 3 {
 		t.Fatalf("expected 3 models, got %d (%+v)", len(models), models)
 	}
-	if models[0].ID != "gemini-4-neon-high" || models[0].Tier != "gemini" {
+	if models[0].ID != "gemini-4-neon-high" || models[0].Tier != "gemini" || !models[0].SupportsPlanner || !models[0].SupportsExecutor {
 		t.Fatalf("unexpected model[0]: %+v", models[0])
 	}
-	if models[1].ID != "claude-sonnet-5-5-high" || models[1].Tier != "claude" {
+	if models[1].ID != "claude-sonnet-5-5-high" || models[1].Tier != "claude" || models[1].SupportsPlanner || !models[1].SupportsExecutor {
 		t.Fatalf("unexpected model[1]: %+v", models[1])
 	}
-	if models[2].Tier != "orchestrator" {
-		t.Fatalf("unexpected model[2] tier: %+v", models[2])
+	if models[2].Tier != "orchestrator" || models[2].SupportsPlanner || models[2].SupportsExecutor {
+		t.Fatalf("unexpected model[2] tier/capabilities: %+v", models[2])
+	}
+}
+
+func TestDefaultModelsAndProbeOrchestratorDefaults(t *testing.T) {
+	defaults := DefaultAgyModels()
+	hasCarbonOrch := false
+	hasHelium := false
+	for _, m := range defaults {
+		if m.ID == "gemini-pro-orchestrator" && m.Tier == "orchestrator" {
+			hasCarbonOrch = true
+		}
+		if m.ID == "gemini-helium-high" && m.SupportsExecutor && !m.SupportsPlanner {
+			hasHelium = true
+		}
+	}
+	if !hasCarbonOrch || !hasHelium {
+		t.Fatalf("expected gemini-pro-orchestrator and gemini-helium-high in DefaultAgyModels: %+v", defaults)
+	}
+
+	tmp := t.TempDir()
+	cliDir := filepath.Join(tmp, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cliDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"model":"Orchestrator (Neon)","orchestrator":{"planner":"Gemini Neon (XHigh)","executor":"Gemini Hydrogen (XHigh)"}}`
+	if err := os.WriteFile(filepath.Join(cliDir, "settings.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ProbeAgyOrchestratorDefaults(tmp)
+	if got.Model != "Orchestrator (Neon)" || got.Planner != "Gemini Neon (XHigh)" || got.Executor != "Gemini Hydrogen (XHigh)" {
+		t.Fatalf("unexpected ProbeAgyOrchestratorDefaults: %+v", got)
 	}
 }
 

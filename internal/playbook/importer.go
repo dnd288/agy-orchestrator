@@ -96,7 +96,7 @@ func ImportWorkmeshPlaybook(raw []byte) (Playbook, []string, error) {
 		WorkspaceMode: src.WorkspaceMode,
 		Orchestrator: OrchestratorConfig{
 			Enabled:         src.Orchestrator.Enabled,
-			Model:           nonEmpty(src.Orchestrator.Model, "gemini-4-hydrogen-low"),
+			Model:           nonEmpty(src.Orchestrator.Model, "gemini-helium-low"),
 			MaxContextBytes: src.Orchestrator.MaxContextBytes,
 			TimeoutMs:       src.Orchestrator.TimeoutMs,
 		},

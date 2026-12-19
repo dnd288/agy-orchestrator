@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"agy-orchestrator/internal/config"
 	"agy-orchestrator/internal/domain"
 )
 
@@ -26,6 +28,7 @@ var validStageKinds = map[string]bool{
 	"loop_group":    true,
 	"supervisor":    true,
 	"hitl_gate":     true,
+	"watch":         true,
 }
 
 var validEfforts = map[string]bool{
@@ -44,6 +47,15 @@ var validPodModes = map[string]bool{
 	"subagent": true,
 	"workflow": true,
 	"swarm":    true,
+	"boost":    true,
+	"teamwork": true,
+}
+
+var validTeamworkIntegrity = map[string]bool{
+	"":            true,
+	"development": true,
+	"demo":        true,
+	"benchmark":   true,
 }
 
 var validAgyWorkspaces = map[string]bool{
@@ -155,7 +167,15 @@ func NormalizeDefaults(pb *Playbook) {
 		if strings.TrimSpace(r.Label) == "" {
 			r.Label = id
 		}
-		if strings.TrimSpace(r.Model) == "" {
+		if r.UsesOrchestrator() {
+			if r.Orchestrator != nil && r.Orchestrator.IsActive() {
+				r.Orchestrator.Enabled = true
+				r.Orchestrator.Planner = strings.TrimSpace(r.Orchestrator.Planner)
+				r.Orchestrator.Executor = strings.TrimSpace(r.Orchestrator.Executor)
+			}
+			r.Model = r.EffectiveModel()
+			r.Effort = ""
+		} else if strings.TrimSpace(r.Model) == "" {
 			if r.ReadOnly {
 				r.Model = "gemini-4-carbon-high"
 			} else {
@@ -198,6 +218,32 @@ func normalizeStage(s *Stage) {
 		if s.Pod.Guardrails.OnScopeViolation == "" {
 			s.Pod.Guardrails.OnScopeViolation = domain.ScopeViolationRollbackAndFail
 		}
+		if s.Pod.Mode == domain.PodModeTeamwork && strings.TrimSpace(s.Pod.TeamworkIntegrity) == "" {
+			s.Pod.TeamworkIntegrity = domain.TeamworkIntegrityDevelopment
+		}
+	}
+	if s.Kind == "watch" && s.Watch != nil {
+		if strings.TrimSpace(s.Watch.Interval) == "" {
+			s.Watch.Interval = "30s"
+		}
+		if strings.TrimSpace(s.Watch.Timeout) == "" {
+			s.Watch.Timeout = "4h"
+		}
+		if strings.TrimSpace(s.Watch.CommandTimeout) == "" {
+			s.Watch.CommandTimeout = "15s"
+		}
+		if s.Watch.MaxPolls == 0 {
+			s.Watch.MaxPolls = 480
+		}
+		if strings.TrimSpace(s.Watch.TriggerWhen) == "" {
+			s.Watch.TriggerWhen = "len(new_items) > 0"
+		}
+		if strings.TrimSpace(s.Watch.Mode) == "" {
+			s.Watch.Mode = "once"
+		}
+		if strings.TrimSpace(s.Watch.OnTimeout) == "" {
+			s.Watch.OnTimeout = "suspend"
+		}
 	}
 	for i := range s.Stages {
 		normalizeStage(&s.Stages[i])
@@ -223,9 +269,25 @@ func Validate(pb Playbook) error {
 		if !validEfforts[strings.ToLower(strings.TrimSpace(r.Effort))] {
 			return fmt.Errorf("role %q has invalid effort %q", roleID, r.Effort)
 		}
+		if r.Orchestrator != nil {
+			if config.IsOrchestratorModel(r.Orchestrator.Planner) {
+				return fmt.Errorf("role %q orchestrator.planner %q cannot itself be an orchestrator model", roleID, r.Orchestrator.Planner)
+			}
+			if config.IsOrchestratorModel(r.Orchestrator.Executor) {
+				return fmt.Errorf("role %q orchestrator.executor %q cannot itself be an orchestrator model", roleID, r.Orchestrator.Executor)
+			}
+		}
 	}
 	if len(pb.Stages) == 0 {
 		return fmt.Errorf("playbook %q: stages cannot be empty", pb.ID)
+	}
+	if pb.HITL != nil {
+		if pb.HITL.ConfidenceThreshold < 0 || pb.HITL.ConfidenceThreshold > 1 {
+			return fmt.Errorf("playbook %q hitl.confidence_threshold=%.2f must be in 0..1", pb.ID, pb.HITL.ConfidenceThreshold)
+		}
+		if pb.HITL.MaxAutoAnswersPerStage < 0 {
+			return fmt.Errorf("playbook %q hitl.max_auto_answers_per_stage must be >= 0", pb.ID)
+		}
 	}
 	seenIDs := map[string]bool{}
 	if err := validateStageList(pb, pb.Stages, seenIDs); err != nil {
@@ -266,6 +328,9 @@ func validateStageList(pb Playbook, stages []Stage, seenIDs map[string]bool) err
 			}
 			if !validAgyWorkspaces[s.Pod.Workspace] {
 				return fmt.Errorf("stage %q invalid pod.workspace %q", s.ID, s.Pod.Workspace)
+			}
+			if !validTeamworkIntegrity[strings.ToLower(strings.TrimSpace(s.Pod.TeamworkIntegrity))] {
+				return fmt.Errorf("stage %q invalid pod.teamwork_integrity %q", s.ID, s.Pod.TeamworkIntegrity)
 			}
 			for _, wr := range s.Pod.WorkerRoles {
 				if _, ok := pb.Roles[wr]; !ok {
@@ -365,6 +430,53 @@ func validateStageList(pb Playbook, stages []Stage, seenIDs map[string]bool) err
 				}
 			}
 		case "hitl_gate":
+		case "watch":
+			if s.Watch == nil {
+				return fmt.Errorf("watch stage %q missing watch configuration", s.ID)
+			}
+			if ok, reason := IsReadOnlyWatchCommand(s.Watch.Command); !ok {
+				return fmt.Errorf("watch stage %q command violates System 0 read-only guardrail: %s", s.ID, reason)
+			}
+			for field, rawDur := range map[string]string{
+				"interval":        s.Watch.Interval,
+				"timeout":         s.Watch.Timeout,
+				"command_timeout": s.Watch.CommandTimeout,
+			} {
+				if strings.TrimSpace(rawDur) == "" {
+					continue
+				}
+				d, derr := time.ParseDuration(strings.TrimSpace(rawDur))
+				if derr != nil || d <= 0 {
+					return fmt.Errorf("watch stage %q invalid %s %q: must be positive duration", s.ID, field, rawDur)
+				}
+			}
+			if s.Watch.MaxPolls < 0 || s.Watch.MaxPolls > 100000 {
+				return fmt.Errorf("watch stage %q max_polls=%d out of range 0..100000", s.ID, s.Watch.MaxPolls)
+			}
+			switch strings.ToLower(strings.TrimSpace(s.Watch.Mode)) {
+			case "", "once", "loop":
+			default:
+				return fmt.Errorf("watch stage %q invalid mode %q (expected once|loop)", s.ID, s.Watch.Mode)
+			}
+			switch strings.ToLower(strings.TrimSpace(s.Watch.OnTimeout)) {
+			case "", "suspend", "fail", "skip":
+			default:
+				return fmt.Errorf("watch stage %q invalid on_timeout %q (expected suspend|fail|skip)", s.ID, s.Watch.OnTimeout)
+			}
+			if trig := strings.TrimSpace(s.Watch.OnTrigger); trig != "" {
+				if trig == s.ID {
+					return fmt.Errorf("watch stage %q on_trigger cannot target itself", s.ID)
+				}
+				if !topIDs[trig] && !seenIDs[trig] {
+					return fmt.Errorf("watch stage %q on_trigger references unknown stage %q", s.ID, trig)
+				}
+			}
+			if strings.TrimSpace(s.Watch.TriggerWhen) == "" {
+				return fmt.Errorf("watch stage %q trigger_when cannot be empty", s.ID)
+			}
+			if s.MaxLoops < 0 || s.MaxLoops > MaxAllowedLoops {
+				return fmt.Errorf("watch stage %q max_loops=%d out of range 0..%d", s.ID, s.MaxLoops, MaxAllowedLoops)
+			}
 		}
 	}
 	return nil

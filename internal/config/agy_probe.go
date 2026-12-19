@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,9 +13,17 @@ import (
 )
 
 type AgyModelInfo struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Tier  string `json:"tier,omitempty"` // gemini | claude | orchestrator
+	ID               string `json:"id"`
+	Label            string `json:"label"`
+	Tier             string `json:"tier,omitempty"` // gemini | claude | orchestrator
+	SupportsPlanner  bool   `json:"supportsPlanner,omitempty"`
+	SupportsExecutor bool   `json:"supportsExecutor,omitempty"`
+}
+
+type AgyOrchestratorDefaults struct {
+	Model    string `json:"model,omitempty"`
+	Planner  string `json:"planner,omitempty"`
+	Executor string `json:"executor,omitempty"`
 }
 
 type AgyHostStatus struct {
@@ -29,16 +38,29 @@ type AgyHostStatus struct {
 }
 
 var defaultAgyModels = []AgyModelInfo{
-	{ID: "gemini-4-neon-high", Label: "Gemini 4 Neon (High)", Tier: "gemini"},
-	{ID: "gemini-4-neon-xhigh", Label: "Gemini 4 Neon (XHigh)", Tier: "gemini"},
-	{ID: "gemini-4-neon-medium", Label: "Gemini 4 Neon (Medium)", Tier: "gemini"},
-	{ID: "gemini-4-carbon-high", Label: "Gemini 4 Carbon (High)", Tier: "gemini"},
-	{ID: "gemini-4-hydrogen-low", Label: "Gemini 4 Hydrogen (Low)", Tier: "gemini"},
-	{ID: "gemini-4-hydrogen-medium", Label: "Gemini 4 Hydrogen (Medium)", Tier: "gemini"},
-	{ID: "gemini-pro-orchestrator-neon", Label: "Orchestrator (Neon)", Tier: "orchestrator"},
-	{ID: "claude-sonnet-5-5-high", Label: "Claude Sonnet 5.5 (High)", Tier: "claude"},
-	{ID: "claude-opus-5-5-medium", Label: "Claude Opus 5.5 (Medium)", Tier: "claude"},
-	{ID: "claude-opus-5-5-high", Label: "Claude Opus 5.5 (High)", Tier: "claude"},
+	{ID: "gemini-4-neon-high", Label: "Gemini Neon (High)"},
+	{ID: "gemini-4-neon-xhigh", Label: "Gemini Neon (XHigh)"},
+	{ID: "gemini-4-neon-medium", Label: "Gemini Neon (Medium)"},
+	{ID: "gemini-4-neon-low", Label: "Gemini Neon (Low)"},
+	{ID: "gemini-4-carbon-high", Label: "Gemini Carbon (High)"},
+	{ID: "gemini-4-carbon-medium", Label: "Gemini Carbon (Medium)"},
+	{ID: "gemini-4-carbon-low", Label: "Gemini Carbon (Low)"},
+	{ID: "gemini-helium-high", Label: "Gemini Helium (High)"},
+	{ID: "gemini-helium-xhigh", Label: "Gemini Helium (XHigh)"},
+	{ID: "gemini-helium-medium", Label: "Gemini Helium (Medium)"},
+	{ID: "gemini-helium-low", Label: "Gemini Helium (Low)"},
+	{ID: "gemini-4-hydrogen-high", Label: "Gemini Hydrogen (High)"},
+	{ID: "gemini-4-hydrogen-xhigh", Label: "Gemini Hydrogen (XHigh)"},
+	{ID: "gemini-4-hydrogen-medium", Label: "Gemini Hydrogen (Medium)"},
+	{ID: "gemini-4-hydrogen-low", Label: "Gemini Hydrogen (Low)"},
+	{ID: "gemini-pro-orchestrator-neon", Label: "Orchestrator (Neon)"},
+	{ID: "gemini-pro-orchestrator", Label: "Orchestrator (Carbon)"},
+	{ID: "claude-opus-5-5-high", Label: "Claude Opus 5.5 (High)"},
+	{ID: "claude-opus-5-5-medium", Label: "Claude Opus 5.5 (Medium)"},
+	{ID: "claude-opus-5-5-low", Label: "Claude Opus 5.5 (Low)"},
+	{ID: "claude-sonnet-5-5-high", Label: "Claude Sonnet 5.5 (High)"},
+	{ID: "claude-sonnet-5-5-medium", Label: "Claude Sonnet 5.5 (Medium)"},
+	{ID: "claude-sonnet-5-5-low", Label: "Claude Sonnet 5.5 (Low)"},
 }
 
 var (
@@ -48,11 +70,69 @@ var (
 	serverProbeResult bool
 )
 
+// IsOrchestratorModel reports whether a model ID or label selects Antigravity Orchestrator mode.
+func IsOrchestratorModel(model string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "orchestrator")
+}
+
+func classifyModelCapabilities(id string) (tier string, supportsPlanner bool, supportsExecutor bool) {
+	low := strings.ToLower(strings.TrimSpace(id))
+	switch {
+	case strings.Contains(low, "claude"):
+		tier = "claude"
+	case strings.Contains(low, "orchestrator"):
+		tier = "orchestrator"
+	default:
+		tier = "gemini"
+	}
+	if !strings.Contains(low, "orchestrator") {
+		supportsPlanner = strings.Contains(low, "neon") || strings.Contains(low, "carbon") || strings.Contains(low, "opus")
+		supportsExecutor = strings.Contains(low, "helium") || strings.Contains(low, "hydrogen") || strings.Contains(low, "neon") || strings.Contains(low, "sonnet")
+	}
+	return tier, supportsPlanner, supportsExecutor
+}
+
 // DefaultAgyModels returns the built-in fallback Antigravity model catalog.
 func DefaultAgyModels() []AgyModelInfo {
 	out := make([]AgyModelInfo, len(defaultAgyModels))
-	copy(out, defaultAgyModels)
+	for i, m := range defaultAgyModels {
+		tier, planner, executor := classifyModelCapabilities(m.ID)
+		m.Tier = tier
+		m.SupportsPlanner = planner
+		m.SupportsExecutor = executor
+		out[i] = m
+	}
 	return out
+}
+
+// ProbeAgyOrchestratorDefaults reads read-only Orchestrator defaults from ~/.gemini/antigravity-cli/settings.json.
+func ProbeAgyOrchestratorDefaults(home string) AgyOrchestratorDefaults {
+	if strings.TrimSpace(home) == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if strings.TrimSpace(home) == "" {
+		return AgyOrchestratorDefaults{}
+	}
+	settingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return AgyOrchestratorDefaults{}
+	}
+	var parsed struct {
+		Model        string `json:"model"`
+		Orchestrator struct {
+			Planner  string `json:"planner"`
+			Executor string `json:"executor"`
+		} `json:"orchestrator"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return AgyOrchestratorDefaults{}
+	}
+	return AgyOrchestratorDefaults{
+		Model:    strings.TrimSpace(parsed.Model),
+		Planner:  strings.TrimSpace(parsed.Orchestrator.Planner),
+		Executor: strings.TrimSpace(parsed.Orchestrator.Executor),
+	}
 }
 
 // ProbeAgySharedServer checks whether `agy server status` reports a running shared server, caching for 15s.
@@ -162,15 +242,14 @@ func ParseAgyModelsOutput(raw string) []AgyModelInfo {
 		if label == "" {
 			label = id
 		}
-		tier := "gemini"
-		low := strings.ToLower(id)
-		switch {
-		case strings.Contains(low, "claude"):
-			tier = "claude"
-		case strings.Contains(low, "orchestrator"):
-			tier = "orchestrator"
-		}
-		out = append(out, AgyModelInfo{ID: id, Label: label, Tier: tier})
+		tier, planner, executor := classifyModelCapabilities(id)
+		out = append(out, AgyModelInfo{
+			ID:               id,
+			Label:            label,
+			Tier:             tier,
+			SupportsPlanner:  planner,
+			SupportsExecutor: executor,
+		})
 	}
 	return out
 }

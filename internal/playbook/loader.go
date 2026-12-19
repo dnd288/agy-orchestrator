@@ -15,14 +15,15 @@ import (
 
 // ArchetypeSpec describes parsed frontmatter + system prompt from an archetype or project .agents agent.md file.
 type ArchetypeSpec struct {
-	ID                     string   `json:"id"`
-	Description            string   `json:"description"`
-	Model                  string   `json:"model,omitempty"`
-	MainAgent              bool     `json:"mainAgent,omitempty"`
-	Subagent               bool     `json:"subagent,omitempty"`
-	CommandExecutionPolicy string   `json:"commandExecutionPolicy,omitempty"`
-	Skills                 []string `json:"skills,omitempty"`
-	Prompt                 string   `json:"prompt,omitempty"`
+	ID                     string                         `json:"id"`
+	Description            string                         `json:"description"`
+	Model                  string                         `json:"model,omitempty"`
+	Orchestrator           *domain.RoleOrchestratorConfig `json:"orchestrator,omitempty"`
+	MainAgent              bool                           `json:"mainAgent,omitempty"`
+	Subagent               bool                           `json:"subagent,omitempty"`
+	CommandExecutionPolicy string                         `json:"commandExecutionPolicy,omitempty"`
+	Skills                 []string                       `json:"skills,omitempty"`
+	Prompt                 string                         `json:"prompt,omitempty"`
 }
 
 // ParseAgentMarkdown splits `--- frontmatter ---` + `# System Prompt` from an agent.md file.
@@ -43,13 +44,14 @@ func ParseAgentMarkdown(id, raw string) ArchetypeSpec {
 	body := strings.TrimSpace(rest[idx+4:])
 
 	var meta struct {
-		Name                   string   `yaml:"name"`
-		Description            string   `yaml:"description"`
-		MainAgent              bool     `yaml:"mainAgent"`
-		Subagent               bool     `yaml:"subagent"`
-		Model                  string   `yaml:"model"`
-		CommandExecutionPolicy string   `yaml:"commandExecutionPolicy"`
-		Skills                 []string `yaml:"skills"`
+		Name                   string                         `yaml:"name"`
+		Description            string                         `yaml:"description"`
+		MainAgent              bool                           `yaml:"mainAgent"`
+		Subagent               bool                           `yaml:"subagent"`
+		Model                  string                         `yaml:"model"`
+		Orchestrator           *domain.RoleOrchestratorConfig `yaml:"orchestrator"`
+		CommandExecutionPolicy string                         `yaml:"commandExecutionPolicy"`
+		Skills                 []string                       `yaml:"skills"`
 	}
 	if yaml.Unmarshal([]byte(fm), &meta) == nil {
 		if strings.TrimSpace(meta.Name) != "" {
@@ -59,6 +61,9 @@ func ParseAgentMarkdown(id, raw string) ArchetypeSpec {
 		spec.MainAgent = meta.MainAgent
 		spec.Subagent = meta.Subagent
 		spec.Model = strings.TrimSpace(meta.Model)
+		if meta.Orchestrator != nil && meta.Orchestrator.IsActive() {
+			spec.Orchestrator = meta.Orchestrator
+		}
 		spec.CommandExecutionPolicy = strings.TrimSpace(meta.CommandExecutionPolicy)
 		for _, sk := range meta.Skills {
 			s := strings.TrimPrefix(strings.TrimSpace(sk), "//skills/")
@@ -88,8 +93,14 @@ func ResolveRole(roleID string, r Role, archetypes map[string]ArchetypeSpec, rep
 	resolved := r
 	if archID := strings.TrimSpace(r.Archetype); archID != "" {
 		if a, ok := archetypes[archID]; ok {
-			if strings.TrimSpace(resolved.Model) == "" && a.Model != "" {
-				resolved.Model = a.Model
+			if !resolved.UsesOrchestrator() && strings.TrimSpace(resolved.Model) == "" {
+				if a.Orchestrator != nil && a.Orchestrator.IsActive() {
+					oc := *a.Orchestrator
+					resolved.Orchestrator = &oc
+				}
+				if a.Model != "" {
+					resolved.Model = a.Model
+				}
 			}
 			if !resolved.ReadOnly && strings.EqualFold(a.CommandExecutionPolicy, "sandbox") {
 				resolved.ReadOnly = true
@@ -109,8 +120,14 @@ func ResolveRole(roleID string, r Role, archetypes map[string]ArchetypeSpec, rep
 			if strings.TrimSpace(resolved.Soul) == "" && spec.Prompt != "" {
 				resolved.Soul = spec.Prompt
 			}
-			if strings.TrimSpace(resolved.Model) == "" && spec.Model != "" {
-				resolved.Model = spec.Model
+			if !resolved.UsesOrchestrator() && strings.TrimSpace(resolved.Model) == "" {
+				if spec.Orchestrator != nil && spec.Orchestrator.IsActive() {
+					oc := *spec.Orchestrator
+					resolved.Orchestrator = &oc
+				}
+				if spec.Model != "" {
+					resolved.Model = spec.Model
+				}
 			}
 			if len(resolved.Skills) == 0 && len(spec.Skills) > 0 {
 				resolved.Skills = append([]string{}, spec.Skills...)
@@ -119,6 +136,9 @@ func ResolveRole(roleID string, r Role, archetypes map[string]ArchetypeSpec, rep
 				resolved.ReadOnly = true
 			}
 		}
+	}
+	if resolved.UsesOrchestrator() {
+		resolved.Effort = ""
 	}
 	return resolved
 }

@@ -71,7 +71,7 @@ func (s *Server) studioToolSpecs() []toolSpec {
 		{
 			Name:        "ao_create_room",
 			Description: "Create a new War-Room linked to a playbook and repository.",
-			InputSchema: map[string]any{"type": "object", "required": []string{"playbook_id", "title"}, "properties": map[string]any{"playbook_id": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "repo_path": map[string]any{"type": "string"}, "workspace_mode": map[string]any{"type": "string"}}},
+			InputSchema: map[string]any{"type": "object", "required": []string{"playbook_id", "title"}, "properties": map[string]any{"playbook_id": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "repo_path": map[string]any{"type": "string"}, "workspace_mode": map[string]any{"type": "string"}, "vars": map[string]any{"type": "object"}}},
 		},
 		{
 			Name:        "ao_attach_session",
@@ -107,11 +107,12 @@ func (s *Server) dispatchStudioTool(ctx context.Context, name string, args map[s
 		home, _ := os.UserHomeDir()
 		st := config.ProbeAgyHost(home, cfg.AgyBinary)
 		return toolJSON(map[string]any{
-			"live":           live,
-			"hostStatus":     st,
-			"system1Backend": cfg.System1BackendLabel(),
-			"system2Backend": cfg.System2BackendLabel(),
-			"models":         models,
+			"live":                     live,
+			"hostStatus":               st,
+			"hostOrchestratorDefaults": config.ProbeAgyOrchestratorDefaults(home),
+			"system1Backend":           cfg.System1BackendLabel(),
+			"system2Backend":           cfg.System2BackendLabel(),
+			"models":                   models,
 		})
 
 	case "ao_list_playbooks":
@@ -256,12 +257,17 @@ func (s *Server) dispatchStudioTool(ctx context.Context, name string, args map[s
 		if s.opts.Store == nil {
 			return toolErr("store unavailable")
 		}
+		var ctxMeta map[string]any
+		if vars, ok := args["vars"].(map[string]any); ok && len(vars) > 0 {
+			ctxMeta = map[string]any{"vars": vars}
+		}
 		rm := domain.Room{
 			PlaybookID:    strArg(args, "playbook_id"),
 			Title:         strArg(args, "title"),
 			Status:        domain.RoomIntake,
 			WorkspaceMode: firstNonEmpty(strArg(args, "workspace_mode"), domain.WorkspaceProjectDir),
 			RepoPath:      strArg(args, "repo_path"),
+			ContextMeta:   ctxMeta,
 		}
 		if err := s.opts.Store.CreateRoom(ctx, &rm); err != nil {
 			return toolErr("create room: %v", err)

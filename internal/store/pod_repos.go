@@ -29,11 +29,11 @@ func (s *Store) CreatePodTicket(ctx context.Context, pt *domain.PodTicket) error
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO pod_tickets (
 			id, room_id, run_id, stage_exec_id, stage_id, role_id, mode, workspace,
-			model, effort, worker_roles_json, prompt, guardrails_json,
+			model, effort, orchestrator_json, teamwork_integrity, worker_roles_json, prompt, guardrails_json,
 			agy_conversation_id, child_conv_ids_json, status, created_at, finished_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		pt.ID, pt.RoomID, pt.RunID, nullStr(pt.StageExecID), pt.StageID, pt.RoleID, pt.Mode, pt.Workspace,
-		nullStr(pt.Model), nullStr(pt.Effort), mustJSON(pt.WorkerRoles, "[]"), pt.Prompt, mustJSON(pt.Guardrails, "{}"),
+		nullStr(pt.Model), nullStr(pt.Effort), mustJSON(pt.Orchestrator, "{}"), nullStr(pt.TeamworkIntegrity), mustJSON(pt.WorkerRoles, "[]"), pt.Prompt, mustJSON(pt.Guardrails, "{}"),
 		nullStr(pt.AgyConversationID), mustJSON(pt.ChildConvIDs, "[]"), pt.Status, pt.CreatedAt, nullStr(pt.FinishedAt))
 	return err
 }
@@ -56,7 +56,7 @@ func (s *Store) UpdatePodTicket(ctx context.Context, pt *domain.PodTicket) error
 func (s *Store) ListPodTickets(ctx context.Context, roomID string) ([]domain.PodTicket, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, room_id, run_id, stage_exec_id, stage_id, role_id, mode, workspace,
-			model, effort, worker_roles_json, prompt, guardrails_json,
+			model, effort, orchestrator_json, teamwork_integrity, worker_roles_json, prompt, guardrails_json,
 			agy_conversation_id, child_conv_ids_json, status, created_at, finished_at
 		FROM pod_tickets WHERE room_id = ? ORDER BY created_at ASC`, roomID)
 	if err != nil {
@@ -66,15 +66,22 @@ func (s *Store) ListPodTickets(ctx context.Context, roomID string) ([]domain.Pod
 	out := []domain.PodTicket{}
 	for rows.Next() {
 		var pt domain.PodTicket
-		var seID, model, effort, workerJSON, grJSON, convID, childJSON, fin sql.NullString
+		var seID, model, effort, orchJSON, twInt, workerJSON, grJSON, convID, childJSON, fin sql.NullString
 		if err := rows.Scan(&pt.ID, &pt.RoomID, &pt.RunID, &seID, &pt.StageID, &pt.RoleID, &pt.Mode, &pt.Workspace,
-			&model, &effort, &workerJSON, &pt.Prompt, &grJSON,
+			&model, &effort, &orchJSON, &twInt, &workerJSON, &pt.Prompt, &grJSON,
 			&convID, &childJSON, &pt.Status, &pt.CreatedAt, &fin); err != nil {
 			return nil, err
 		}
 		pt.StageExecID = seID.String
 		pt.Model = model.String
 		pt.Effort = effort.String
+		pt.TeamworkIntegrity = twInt.String
+		if stringsOrEmpty := orchJSON.String; stringsOrEmpty != "" && stringsOrEmpty != "{}" && stringsOrEmpty != "null" {
+			var oc domain.RoleOrchestratorConfig
+			if err := json.Unmarshal([]byte(stringsOrEmpty), &oc); err == nil && oc.IsActive() {
+				pt.Orchestrator = &oc
+			}
+		}
 		pt.AgyConversationID = convID.String
 		pt.FinishedAt = fin.String
 		pt.WorkerRoles = []string{}

@@ -80,7 +80,7 @@ func (e *Engine) executeSupervisorStage(ctx context.Context, st *execState, stag
 		maxParallel = 2
 	}
 
-	completer := gate.ResolveSystem2Completer(e.cfg, e.podRunner, firstNonEmpty(leadRole.Model, pb.Orchestrator.Model))
+	completer := gate.ResolveSystem2Completer(e.cfg, e.podRunner, firstNonEmpty(leadRole.EffectiveModel(), pb.Orchestrator.Model))
 	var workerReports []string
 
 	// Always try up to maxTurns bounded coordination cycles; fallback gracefully to issuing worker Pods cleanly

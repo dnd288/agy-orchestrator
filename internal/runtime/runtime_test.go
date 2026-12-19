@@ -6,11 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"agy-orchestrator/internal/config"
 	"agy-orchestrator/internal/domain"
+	"agy-orchestrator/internal/gate"
 	"agy-orchestrator/internal/playbook"
 	"agy-orchestrator/internal/store"
 	"agy-orchestrator/internal/telemetry"
@@ -443,4 +445,574 @@ fi
 
 func fmtInt(v int) string {
 	return string(rune('0' + v))
+}
+
+func TestWatchStageDedupeTriggerNowAndDeltaArtifact(t *testing.T) {
+	repoDir := initRuntimeRepo(t)
+	statusFile := filepath.Join(repoDir, "status.json")
+	_ = os.WriteFile(statusFile, []byte(`{"reviews":[],"statusCheckRollup":{"state":"PENDING"}}`), 0o644)
+
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-agy")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"--input-format"* ]]; then IFS= read -r _line || true; fi
+echo '{"event":"init","conversation_id":"pod-after-watch","init":{"model":"gemini-4-neon-high"}}'
+echo '// watched' >> src/main.go
+echo '{"event":"result","result":{"conversation_id":"pod-after-watch","status":"SUCCESS","response":"Handled delta safely"}}'
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	pb := playbook.Playbook{
+		APIVersion:    "ao/v1",
+		ID:            "watch-trigger-pb",
+		Name:          "Watch Trigger PB",
+		WorkspaceMode: domain.WorkspaceProjectDir,
+		Roles: map[string]playbook.Role{
+			"builder": {Label: "Builder", Mention: "@builder", Model: "gemini-4-neon-high"},
+		},
+		Stages: []playbook.Stage{
+			{
+				ID:   "wait_feedback",
+				Kind: "watch",
+				Watch: &playbook.WatchConfig{
+					Command:     "cat status.json",
+					Interval:    "30s",
+					Timeout:     "5m",
+					MaxPolls:    10,
+					ItemKeyPath: "reviews.#.id",
+					TriggerWhen: "len(new_items) > 0 || statusCheckRollup.state == 'FAILURE'",
+					Mode:        "once",
+					OnTimeout:   "fail",
+				},
+			},
+			{
+				ID:        "handle_delta",
+				Kind:      "pod",
+				DependsOn: []string{"wait_feedback"},
+				Role:      "builder",
+				Pod: &playbook.PodConfig{
+					Mode: domain.PodModeSingle,
+					Guardrails: domain.PodGuardrails{
+						AllowedPaths: []string{"src/**"},
+					},
+				},
+				Prompt: "Process delta:\n{{artifact.wait_feedback_delta}}",
+			},
+		},
+	}
+	playbook.NormalizeDefaults(&pb)
+
+	var evMu sync.Mutex
+	var evTypes []string
+	tr := telemetry.NewTracer(telemetry.TracerOpts{Store: st, TracesDir: filepath.Join(tmp, "traces")})
+	eng := NewEngine(EngineOpts{
+		Store:     st,
+		Config:    &config.Config{DataDir: tmp, AgyBinary: mockBin},
+		Playbooks: map[string]playbook.Playbook{pb.ID: pb},
+		Tracer:    tr,
+		EmitEvent: func(ev domain.SSEEvent) {
+			evMu.Lock()
+			evTypes = append(evTypes, ev.Type)
+			evMu.Unlock()
+		},
+	})
+
+	rm := domain.Room{PlaybookID: pb.ID, Title: "Watch Test", WorkspaceMode: domain.WorkspaceProjectDir, RepoPath: repoDir}
+	_ = st.CreateRoom(context.Background(), &rm)
+	run, err := eng.StartRun(context.Background(), rm.ID, domain.TriggerInitialDAG, "start watch")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for poll #1 to record WATCHING cursor
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		wc, _ := st.GetWatchCursor(context.Background(), run.ID, "wait_feedback")
+		if wc != nil && wc.PollCount >= 1 && wc.Status == domain.WatchStatusWatching {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Inject new review item and wake immediately via TriggerWatchNow
+	_ = os.WriteFile(statusFile, []byte(`{"reviews":[{"id":"rev_1","body":"fix lint"}],"statusCheckRollup":{"state":"SUCCESS"}}`), 0o644)
+	if !eng.TriggerWatchNow(rm.ID, "wait_feedback") {
+		t.Fatalf("expected TriggerWatchNow to wake active watch stage")
+	}
+
+	deadline = time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		r, _ := st.GetRun(context.Background(), run.ID)
+		if r.Status == domain.RunCompleted || r.Status == domain.RunFailed {
+			if r.Status != domain.RunCompleted {
+				t.Fatalf("expected COMPLETED, got %s", r.Status)
+			}
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	wc, err := st.GetWatchCursor(context.Background(), run.ID, "wait_feedback")
+	if err != nil || wc == nil || wc.Status != domain.WatchStatusTriggered || wc.PollCount != 2 || wc.DeltaCount != 1 {
+		t.Fatalf("unexpected watch cursor after trigger: %+v (%v)", wc, err)
+	}
+	deltaBytes, err := os.ReadFile(filepath.Join(repoDir, ".ao", "artifacts", "wait_feedback_delta.json"))
+	if err != nil || !strings.Contains(string(deltaBytes), "rev_1") {
+		t.Fatalf("missing or unexpected delta file: err=%v body=%s", err, string(deltaBytes))
+	}
+	detail, _ := st.GetRoomDetail(context.Background(), rm.ID)
+	if len(detail.GuardrailReports) != 1 || !detail.GuardrailReports[0].Passed {
+		t.Fatalf("expected downstream pod guardrail to pass cleanly with .ao/artifacts excluded: %+v", detail.GuardrailReports)
+	}
+	evMu.Lock()
+	joinedEvents := strings.Join(evTypes, ",")
+	evMu.Unlock()
+	if !strings.Contains(joinedEvents, "watch.tick") || !strings.Contains(joinedEvents, "watch.triggered") {
+		t.Fatalf("expected watch.tick and watch.triggered SSE events, got %s", joinedEvents)
+	}
+}
+
+func TestWatchStageCrashResumeAndTimeouts(t *testing.T) {
+	t.Run("crash_recovery_preserves_seen_keys", func(t *testing.T) {
+		repoDir := initRuntimeRepo(t)
+		statusFile := filepath.Join(repoDir, "status.json")
+		_ = os.WriteFile(statusFile, []byte(`{"reviews":[{"id":"rev_old"}]}`), 0o644)
+
+		tmp := t.TempDir()
+		mockBin := filepath.Join(tmp, "mock-agy")
+		_ = os.WriteFile(mockBin, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755)
+
+		st, _ := store.Open(":memory:")
+		defer st.Close()
+
+		pb := playbook.Playbook{
+			APIVersion:    "ao/v1",
+			ID:            "watch-resume-pb",
+			Name:          "Watch Resume",
+			WorkspaceMode: domain.WorkspaceProjectDir,
+			Roles:         map[string]playbook.Role{"builder": {Label: "B"}},
+			Stages: []playbook.Stage{{
+				ID:   "wait_pr",
+				Kind: "watch",
+				Watch: &playbook.WatchConfig{
+					Command:     "cat status.json",
+					Interval:    "20s",
+					Timeout:     "5m",
+					MaxPolls:    20,
+					ItemKeyPath: "reviews.#.id",
+					TriggerWhen: "len(new_items) > 0",
+				},
+			}},
+		}
+		playbook.NormalizeDefaults(&pb)
+		eng := NewEngine(EngineOpts{
+			Store:     st,
+			Config:    &config.Config{DataDir: tmp, AgyBinary: mockBin},
+			Playbooks: map[string]playbook.Playbook{pb.ID: pb},
+		})
+		rm := domain.Room{PlaybookID: pb.ID, Title: "Crash Recovery", WorkspaceMode: domain.WorkspaceProjectDir, RepoPath: repoDir}
+		_ = st.CreateRoom(context.Background(), &rm)
+		run := domain.Run{RoomID: rm.ID, TriggerKind: domain.TriggerInitialDAG, Status: domain.RunInterrupted}
+		_ = st.CreateRun(context.Background(), &run)
+
+		// Pre-seed cursor from before crash with rev_old already seen
+		_ = st.UpsertWatchCursor(context.Background(), &domain.WatchCursor{
+			RunID:      run.ID,
+			StageID:    "wait_pr",
+			RoomID:     rm.ID,
+			PollCount:  5,
+			MaxPolls:   20,
+			SeenKeys:   []string{domain.SHA256Hex("rev_old")},
+			NextPollAt: time.Now().UTC().Format(time.RFC3339Nano),
+			ExpiresAt:  time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339Nano),
+			Status:     domain.WatchStatusWatching,
+		})
+
+		if _, err := eng.ResumeRun(context.Background(), rm.ID, run.ID, "resume"); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			wc, _ := st.GetWatchCursor(context.Background(), run.ID, "wait_pr")
+			if wc != nil && wc.PollCount >= 6 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		wcMid, _ := st.GetWatchCursor(context.Background(), run.ID, "wait_pr")
+		if wcMid == nil || wcMid.Status != domain.WatchStatusWatching {
+			t.Fatalf("expected rev_old to be deduped after crash resume, got %+v", wcMid)
+		}
+
+		// Add rev_new and trigger
+		_ = os.WriteFile(statusFile, []byte(`{"reviews":[{"id":"rev_old"},{"id":"rev_new"}]}`), 0o644)
+		eng.TriggerWatchNow(rm.ID, "wait_pr")
+
+		deadline = time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			r, _ := st.GetRun(context.Background(), run.ID)
+			if r.Status == domain.RunCompleted {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		wcEnd, _ := st.GetWatchCursor(context.Background(), run.ID, "wait_pr")
+		if wcEnd == nil || wcEnd.Status != domain.WatchStatusTriggered || wcEnd.DeltaCount != 1 {
+			t.Fatalf("expected deltaCount=1 for rev_new only, got %+v", wcEnd)
+		}
+	})
+
+	runTimeoutMode := func(t *testing.T, mode string) (*store.Store, *Engine, domain.Room, domain.Run) {
+		t.Helper()
+		repoDir := initRuntimeRepo(t)
+		_ = os.WriteFile(filepath.Join(repoDir, "empty.json"), []byte(`{"items":[]}`), 0o644)
+		tmp := t.TempDir()
+		mockBin := filepath.Join(tmp, "mock-agy")
+		script := `#!/usr/bin/env bash
+if [[ "$*" == *"--input-format"* ]]; then IFS= read -r _line || true; fi
+echo '{"event":"init","conversation_id":"pod-after-skip","init":{"model":"gemini-4-neon-high"}}'
+echo '{"event":"result","result":{"conversation_id":"pod-after-skip","status":"SUCCESS","response":"continued"}}'
+`
+		_ = os.WriteFile(mockBin, []byte(script), 0o755)
+		st, _ := store.Open(":memory:")
+		pb := playbook.Playbook{
+			APIVersion:    "ao/v1",
+			ID:            "watch-to-" + mode,
+			Name:          "Timeout " + mode,
+			WorkspaceMode: domain.WorkspaceProjectDir,
+			Roles:         map[string]playbook.Role{"builder": {Label: "B", ReadOnly: true}},
+			Stages: []playbook.Stage{
+				{
+					ID:   "w1",
+					Kind: "watch",
+					Watch: &playbook.WatchConfig{
+						Command:     "cat empty.json",
+						Interval:    "15ms",
+						Timeout:     "2s",
+						MaxPolls:    1,
+						ItemKeyPath: "items.#.id",
+						TriggerWhen: "len(new_items) > 0",
+						OnTimeout:   mode,
+					},
+				},
+				{
+					ID:        "after",
+					Kind:      "pod",
+					DependsOn: []string{"w1"},
+					Role:      "builder",
+					Prompt:    "Done",
+				},
+			},
+		}
+		playbook.NormalizeDefaults(&pb)
+		eng := NewEngine(EngineOpts{Store: st, Config: &config.Config{DataDir: tmp, AgyBinary: mockBin}, Playbooks: map[string]playbook.Playbook{pb.ID: pb}})
+		rm := domain.Room{PlaybookID: pb.ID, Title: "Timeout " + mode, WorkspaceMode: domain.WorkspaceProjectDir, RepoPath: repoDir}
+		_ = st.CreateRoom(context.Background(), &rm)
+		run, err := eng.StartRun(context.Background(), rm.ID, domain.TriggerInitialDAG, "go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st, eng, rm, run
+	}
+
+	t.Run("on_timeout_fail", func(t *testing.T) {
+		st, _, _, run := runTimeoutMode(t, "fail")
+		defer st.Close()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			r, _ := st.GetRun(context.Background(), run.ID)
+			if r.Status == domain.RunFailed {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("expected run FAILED on watch timeout")
+	})
+
+	t.Run("on_timeout_skip", func(t *testing.T) {
+		st, _, _, run := runTimeoutMode(t, "skip")
+		defer st.Close()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			r, _ := st.GetRun(context.Background(), run.ID)
+			if r.Status == domain.RunCompleted {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("expected run COMPLETED after watch skip")
+	})
+
+	t.Run("on_timeout_suspend_and_skip_continue", func(t *testing.T) {
+		st, eng, rm, run := runTimeoutMode(t, "suspend")
+		defer st.Close()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			r, _ := st.GetRun(context.Background(), run.ID)
+			if r.Status == domain.RunWaitingHITL {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cps, _ := st.ListHITLCheckpoints(context.Background(), rm.ID)
+		if len(cps) != 1 {
+			t.Fatalf("expected 1 watch timeout HITL checkpoint, got %d", len(cps))
+		}
+		if _, err := eng.HITL().Resolve(context.Background(), cps[0].ID, "Skip & Continue", "move on", false); err != nil {
+			t.Fatal(err)
+		}
+		deadline = time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			r, _ := st.GetRun(context.Background(), run.ID)
+			if r.Status == domain.RunCompleted {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("expected run COMPLETED after Skip & Continue")
+	})
+}
+
+func TestWatchStageLoopMode(t *testing.T) {
+	repoDir := initRuntimeRepo(t)
+	feedFile := filepath.Join(repoDir, "feed.json")
+	_ = os.WriteFile(feedFile, []byte(`[{"id":"evt-1"}]`), 0o644)
+
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-agy")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"--input-format"* ]]; then IFS= read -r _line || true; fi
+echo '{"event":"init","conversation_id":"pod-loop-'$RANDOM'","init":{"model":"gemini-4-neon-high"}}'
+echo '[{"id":"evt-1"},{"id":"evt-2"}]' > feed.json
+echo '{"event":"result","result":{"conversation_id":"pod-loop","status":"SUCCESS","response":"processed batch"}}'
+`
+	_ = os.WriteFile(mockBin, []byte(script), 0o755)
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+
+	pb := playbook.Playbook{
+		APIVersion:    "ao/v1",
+		ID:            "watch-loop-pb",
+		Name:          "Watch Loop PB",
+		WorkspaceMode: domain.WorkspaceProjectDir,
+		Roles:         map[string]playbook.Role{"builder": {Label: "B"}},
+		Stages: []playbook.Stage{
+			{
+				ID:       "watch_feed",
+				Kind:     "watch",
+				MaxLoops: 1,
+				Watch: &playbook.WatchConfig{
+					Command:     "cat feed.json",
+					Interval:    "20ms",
+					Timeout:     "2s",
+					MaxPolls:    20,
+					ItemKeyPath: "#.id",
+					TriggerWhen: "len(new_items) > 0",
+					Mode:        "loop",
+				},
+			},
+			{
+				ID:        "process_batch",
+				Kind:      "pod",
+				DependsOn: []string{"watch_feed"},
+				Role:      "builder",
+				Pod: &playbook.PodConfig{
+					Mode: domain.PodModeSingle,
+					Guardrails: domain.PodGuardrails{
+						AllowedPaths: []string{"feed.json"},
+					},
+				},
+				Prompt: "Process feed delta",
+			},
+		},
+	}
+	playbook.NormalizeDefaults(&pb)
+	eng := NewEngine(EngineOpts{Store: st, Config: &config.Config{DataDir: tmp, AgyBinary: mockBin}, Playbooks: map[string]playbook.Playbook{pb.ID: pb}})
+	rm := domain.Room{PlaybookID: pb.ID, Title: "Watch Loop", WorkspaceMode: domain.WorkspaceProjectDir, RepoPath: repoDir}
+	_ = st.CreateRoom(context.Background(), &rm)
+	run, err := eng.StartRun(context.Background(), rm.ID, domain.TriggerInitialDAG, "loop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		r, _ := st.GetRun(context.Background(), run.ID)
+		if r.Status == domain.RunCompleted || r.Status == domain.RunFailed {
+			if r.Status != domain.RunCompleted {
+				t.Fatalf("expected COMPLETED, got %s", r.Status)
+			}
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	detail, _ := st.GetRoomDetail(context.Background(), rm.ID)
+	if len(detail.PodTickets) != 2 {
+		t.Fatalf("expected 2 PodTickets across 2 watch loop batches, got %d", len(detail.PodTickets))
+	}
+	arts, _ := st.ListArtifacts(context.Background(), rm.ID)
+	if len(arts) != 2 || arts[1].Version != 2 {
+		t.Fatalf("expected 2 versions of watch_feed_delta artifact, got %+v", arts)
+	}
+}
+
+func TestAutoAnswerHITL3TierFunnelAndOverride(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	tmp := t.TempDir()
+	eng := NewEngine(EngineOpts{
+		Store:  st,
+		Config: &config.Config{DataDir: tmp, AgyBinary: "agy"},
+	})
+	rm := domain.Room{PlaybookID: "controlled-feature-factory", Title: "Auto HITL Room", WorkspaceMode: domain.WorkspaceScratchRO}
+	_ = st.CreateRoom(context.Background(), &rm)
+	run := domain.Run{RoomID: rm.ID, TriggerKind: domain.TriggerExternalSession, Status: domain.RunRunning}
+	_ = st.CreateRun(context.Background(), &run)
+
+	_ = st.SaveSharedContextNextVersion(context.Background(), &domain.SharedContextSnapshot{
+		RoomID:     rm.ID,
+		RunID:      run.ID,
+		Summary:    "Use SQLite WAL on port 3095.",
+		RenderedMD: "All local state must use pure-Go SQLite WAL.\nServer runs on port 3095.",
+		NeutralMD:  "All local state must use pure-Go SQLite WAL.",
+	})
+
+	triageCalls := 0
+	var nextTriage gate.HITLTriageResult
+	eng.HITL().SetTriageFunc(func(_ context.Context, _ gate.HITLTriageRequest) (gate.HITLTriageResult, error) {
+		triageCalls++
+		return nextTriage, nil
+	})
+
+	// 1. System 0 Hard Escalation on impact_level=high (0 triage calls)
+	rHigh, err := eng.HITL().RequestHITLWithDuration(context.Background(), HITLRequest{
+		RoomID:      rm.ID,
+		RunID:       run.ID,
+		StageID:     "build",
+		Title:       "Storage Choice",
+		QuestionMD:  "Which DB should we use?",
+		ImpactLevel: domain.ImpactHigh,
+	}, 20*time.Millisecond)
+	if err != nil || rHigh.Status != "suspended_waiting_hitl" || rHigh.ResolvedBy != domain.HITLResolvedBySystem0Escalated {
+		t.Fatalf("expected System 0 escalation on high impact, got %+v (%v)", rHigh, err)
+	}
+	if triageCalls != 0 {
+		t.Fatalf("expected 0 System 1 triage calls on System 0 escalation, got %d", triageCalls)
+	}
+
+	// 2. System 0 Hard Escalation on sensitive keyword (.env / secret / scope)
+	rKeyword, err := eng.HITL().RequestHITLWithDuration(context.Background(), HITLRequest{
+		RoomID:      rm.ID,
+		RunID:       run.ID,
+		StageID:     "build",
+		Title:       "Config question",
+		QuestionMD:  "Should we update .env with a new secret?",
+		ImpactLevel: domain.ImpactLow,
+	}, 20*time.Millisecond)
+	if err != nil || rKeyword.ResolvedBy != domain.HITLResolvedBySystem0Escalated || triageCalls != 0 {
+		t.Fatalf("expected System 0 keyword escalation with 0 triage calls, got %+v (calls=%d)", rKeyword, triageCalls)
+	}
+
+	// 3. System 1 Low-confidence fallback (< 0.85) & missing evidence fallback
+	nextTriage = gate.HITLTriageResult{
+		Decision:      "AUTO_ANSWER",
+		Confidence:    0.62,
+		Answer:        "Maybe SQLite",
+		EvidenceQuote: "SHARED_CONTEXT.md:L1",
+	}
+	rLowConf, _ := eng.HITL().RequestHITLWithDuration(context.Background(), HITLRequest{
+		RoomID:      rm.ID,
+		RunID:       run.ID,
+		StageID:     "build",
+		Title:       "DB Engine",
+		QuestionMD:  "Which DB engine?",
+		ImpactLevel: domain.ImpactLow,
+	}, 20*time.Millisecond)
+	if rLowConf.Status != "suspended_waiting_hitl" || rLowConf.ResolvedBy != domain.HITLResolvedByHuman {
+		t.Fatalf("expected human escalation on low confidence, got %+v", rLowConf)
+	}
+
+	nextTriage = gate.HITLTriageResult{
+		Decision:      "AUTO_ANSWER",
+		Confidence:    0.96,
+		Answer:        "Use port 3095",
+		EvidenceQuote: "",
+	}
+	rNoQuote, _ := eng.HITL().RequestHITLWithDuration(context.Background(), HITLRequest{
+		RoomID:      rm.ID,
+		RunID:       run.ID,
+		StageID:     "build",
+		Title:       "Server Port",
+		QuestionMD:  "Which HTTP port?",
+		ImpactLevel: domain.ImpactLow,
+	}, 20*time.Millisecond)
+	if rNoQuote.Status != "suspended_waiting_hitl" {
+		t.Fatalf("expected human escalation when evidence_quote is empty, got %+v", rNoQuote)
+	}
+
+	// 4. Successful System 1 Auto-Answer (2 times for stage "build"), then 3rd hits stage cap (=2)
+	nextTriage = gate.HITLTriageResult{
+		Decision:      "AUTO_ANSWER",
+		Confidence:    0.94,
+		Answer:        "Use pure-Go SQLite WAL",
+		EvidenceQuote: "SHARED_CONTEXT.md:L1 - All local state must use pure-Go SQLite WAL.",
+	}
+	rAuto1, err := eng.HITL().RequestHITLWithDuration(context.Background(), HITLRequest{
+		RoomID:      rm.ID,
+		RunID:       run.ID,
+		StageID:     "build",
+		Title:       "DB Driver",
+		QuestionMD:  "Which storage engine?",
+		ImpactLevel: domain.ImpactLow,
+	}, 20*time.Millisecond)
+	if err != nil || rAuto1.Status != "auto_answered" || rAuto1.ResolvedBy != domain.HITLResolvedBySystem1Auto {
+		t.Fatalf("expected auto_answered #1, got %+v (%v)", rAuto1, err)
+	}
+	rAuto2, err := eng.HITL().RequestHITLWithDuration(context.Background(), HITLRequest{
+		RoomID:      rm.ID,
+		RunID:       run.ID,
+		StageID:     "build",
+		Title:       "HTTP Port",
+		QuestionMD:  "Which port should we bind?",
+		ImpactLevel: domain.ImpactLow,
+	}, 20*time.Millisecond)
+	if err != nil || rAuto2.Status != "auto_answered" {
+		t.Fatalf("expected auto_answered #2, got %+v (%v)", rAuto2, err)
+	}
+
+	callsBeforeCap := triageCalls
+	rCap, err := eng.HITL().RequestHITLWithDuration(context.Background(), HITLRequest{
+		RoomID:      rm.ID,
+		RunID:       run.ID,
+		StageID:     "build",
+		Title:       "Third Question",
+		QuestionMD:  "What log format?",
+		ImpactLevel: domain.ImpactLow,
+	}, 20*time.Millisecond)
+	if err != nil || rCap.ResolvedBy != domain.HITLResolvedBySystem0Escalated || triageCalls != callsBeforeCap {
+		t.Fatalf("expected System 0 cap escalation without triage call, got %+v", rCap)
+	}
+
+	// 5. OverrideResolution marks overridden_by_human=1, steers room, and creates pause checkpoint
+	ovRes, ovCP, err := eng.HITL().OverrideResolution(context.Background(), rm.ID, rAuto1.ResolutionID, "Switch to Postgres", true)
+	if err != nil || !ovRes.OverriddenByHuman || ovRes.Answer != "Switch to Postgres" || ovCP == nil {
+		t.Fatalf("unexpected override result: res=%+v cp=%+v err=%v", ovRes, ovCP, err)
+	}
+	steers := eng.PollSteer(rm.ID)
+	if len(steers) != 1 || !strings.Contains(steers[0], "Switch to Postgres") {
+		t.Fatalf("expected steer note queued on override, got %+v", steers)
+	}
 }

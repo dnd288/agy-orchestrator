@@ -118,6 +118,64 @@
   font-feature-settings: "tnum" 1;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.wm-gov-card {
+  background: var(--surface-t1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elev-raised);
+  overflow: hidden;
+}
+
+.wm-watch-card {
+  background: linear-gradient(180deg, var(--status-watch-bg) 0%, var(--surface-t1) 56px);
+  border: 1px solid var(--status-watch-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elev-raised);
+  overflow: hidden;
+}
+
+.wm-metric-well {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  box-shadow: var(--elev-inset);
+}
+
+.wm-evidence-quote {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.wm-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border-solid-strong);
+  margin: 8px auto 0;
+}
+
+@media (max-width: 639px) {
+  .wm-flow-canvas .react-flow__minimap {
+    display: none;
+  }
+}
+
 @keyframes wm-sse-pulse {
   0%,
   100% {
@@ -431,6 +489,11 @@
   color: var(--model-gemini-fg);
 }
 
+.wm-runtime-model[data-model-family="orchestrator"] {
+  background: var(--model-orchestrator-bg);
+  color: var(--model-orchestrator-fg);
+}
+
 .wm-runtime-model[data-model-family="deepseek"] {
   background: var(--model-deepseek-bg);
   color: var(--model-deepseek-fg);
@@ -468,6 +531,11 @@
 .wm-model-tag[data-model-family="gemini"] {
   background: var(--model-gemini-bg);
   color: var(--model-gemini-fg);
+}
+
+.wm-model-tag[data-model-family="orchestrator"] {
+  background: var(--model-orchestrator-bg);
+  color: var(--model-orchestrator-fg);
 }
 
 .wm-model-tag[data-model-family="deepseek"] {

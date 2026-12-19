@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS pod_tickets (
   workspace           TEXT NOT NULL DEFAULT 'inherit',
   model               TEXT,
   effort              TEXT,
+  orchestrator_json   TEXT NOT NULL DEFAULT '{}',
+  teamwork_integrity  TEXT,
   worker_roles_json   TEXT NOT NULL DEFAULT '[]',
   prompt              TEXT NOT NULL,
   guardrails_json     TEXT NOT NULL DEFAULT '{}',
@@ -311,7 +313,47 @@ CREATE TABLE IF NOT EXISTS trace_spans (
   error_message       TEXT
 );
 
+-- 17. System 0 Watch Polling Cursors (0-token crash-resumable state)
+CREATE TABLE IF NOT EXISTS watch_cursors (
+  run_id         TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  stage_id       TEXT NOT NULL,
+  room_id        TEXT NOT NULL DEFAULT '',
+  poll_count     INTEGER NOT NULL DEFAULT 0,
+  max_polls      INTEGER NOT NULL DEFAULT 0,
+  last_hash      TEXT,
+  last_exit_code INTEGER NOT NULL DEFAULT 0,
+  seen_keys_json TEXT NOT NULL DEFAULT '[]',
+  delta_artifact TEXT,
+  delta_count    INTEGER NOT NULL DEFAULT 0,
+  next_poll_at   DATETIME NOT NULL,
+  expires_at     DATETIME NOT NULL,
+  status         TEXT NOT NULL,
+  updated_at     TEXT,
+  PRIMARY KEY (run_id, stage_id)
+);
+
+-- 18. Auto-Answer & Escalation HITL Audit Trail
+CREATE TABLE IF NOT EXISTS hitl_resolutions (
+  id                  TEXT PRIMARY KEY,
+  run_id              TEXT NOT NULL,
+  room_id             TEXT NOT NULL DEFAULT '',
+  stage_id            TEXT NOT NULL,
+  checkpoint_id       TEXT,
+  question            TEXT NOT NULL,
+  impact_level        TEXT,
+  resolved_by         TEXT NOT NULL,
+  confidence          REAL,
+  evidence_quote      TEXT,
+  risk_reason         TEXT,
+  answer              TEXT,
+  overridden_by_human INTEGER NOT NULL DEFAULT 0,
+  created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_rooms_parent ON rooms(parent_room_id, batch_order);
+CREATE INDEX IF NOT EXISTS idx_watch_cursors_room ON watch_cursors(room_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_hitl_resolutions_room ON hitl_resolutions(room_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_hitl_resolutions_run_stage ON hitl_resolutions(run_id, stage_id, resolved_by);
 CREATE INDEX IF NOT EXISTS idx_evidence_room ON evidence_items(room_id);
 CREATE INDEX IF NOT EXISTS idx_runs_room ON runs(room_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_stage_exec_run ON stage_executions(run_id, started_at);

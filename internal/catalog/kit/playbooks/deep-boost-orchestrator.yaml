@@ -1,0 +1,155 @@
+api_version: ao/v1
+id: deep-boost-orchestrator
+name: Deep Boost Orchestrator (Dual-Model + /boost + Watch)
+description: |
+  Iterative deep reasoning factory combining a Dual-Model Orchestrator solver running Antigravity /boost, System 0 Zero-Trust verification, Cross-Model Claude review, and optional 0-token PR watch gating.
+workspace_mode: git_worktree
+
+orchestrator:
+  enabled: true
+  model: gemini-helium-low
+  max_context_bytes: 16384
+  timeout_ms: 25000
+
+shared_context:
+  enabled: true
+  max_bytes: 16384
+  initial_seed_md: |
+    Run /boost strictly inside the assigned workspace and allowed_paths. Cite real file paths and verified command outputs only.
+
+roles:
+  intake:
+    archetype: intake-auditor
+    label: Intake Auditor
+    mention: "@intake"
+    model: gemini-4-carbon-high
+    effort: medium
+    read_only: true
+    skills: [ao-pod-discipline]
+    can_write_artifacts: [acceptance_contract]
+
+  solver:
+    archetype: scoped-builder
+    label: Boost Solver (Orchestrator)
+    mention: "@solver"
+    model: gemini-pro-orchestrator-neon
+    orchestrator:
+      enabled: true
+      planner: gemini-4-neon-xhigh
+      executor: gemini-helium-high
+    skills: [ao-pod-discipline]
+    can_write_artifacts: [boost_dossier]
+
+  reviewer:
+    archetype: neutral-reviewer
+    label: Adversarial Reviewer (Claude)
+    mention: "@reviewer"
+    model: claude-opus-5-5-high
+    effort: high
+    read_only: true
+    skills: [ao-pod-discipline, ao-adversarial-review]
+
+  verifier:
+    archetype: final-verifier
+    label: Final Verifier
+    mention: "@verifier"
+    model: claude-sonnet-5-5-high
+    effort: medium
+    skills: [ao-pod-discipline, ao-delivery-report]
+    can_write_artifacts: [final_delivery_report]
+
+stages:
+  - id: intake_contract
+    kind: pod
+    title: 1. Read-Only Intake Contract
+    role: intake
+    produces_artifact: acceptance_contract
+    pod:
+      mode: single
+      workspace: inherit
+      max_retries: 1
+      guardrails:
+        read_only: true
+        on_scope_violation: rollback_and_fail
+        timeout_sec: 300
+        max_turns: 4
+    prompt: |
+      Inspect {{room.worktree_path}} (read-only) for "{{room.title}}". Produce acceptance_contract with AC-01..AC-05, allowed files, protected paths, and verification commands.
+
+  - id: boost_solve
+    kind: pod
+    title: 2. Dual-Model /boost Deep Solver
+    depends_on: [intake_contract]
+    role: solver
+    produces_artifact: boost_dossier
+    pod:
+      mode: boost
+      workspace: inherit
+      max_retries: 1
+      guardrails:
+        allowed_paths: ["**"]
+        protected_paths: [".env*", "*.pem", "*.key", "secrets*"]
+        on_scope_violation: rollback_and_fail
+        timeout_sec: 1200
+        max_turns: 10
+    prompt: |
+      Solve "{{room.title}}" inside {{room.worktree_path}} per acceptance_contract. Iterate implementation, challenge edge cases, verify tests pass, and emit boost_dossier via ao_write_artifact.
+
+  - id: verify_gate
+    kind: command_gate
+    title: 3. System 0 Zero-Trust Verify
+    depends_on: [boost_solve]
+    cmd: "git status --short"
+    timeout_sec: 120
+    on_pass: cross_model_review
+    on_fail: boost_solve
+
+  - id: cross_model_review
+    kind: review_loop
+    title: 4. Isolated Cross-Model Review
+    depends_on: [verify_gate]
+    max_loops: 2
+    reviewer_role: reviewer
+    author_role: solver
+    target_artifact: boost_dossier
+    trigger_loop_on_severities: [HALLUCINATION, MUST_FIX]
+
+  - id: wait_pr_checks
+    kind: watch
+    title: 5. 0-Token PR Feedback Watch
+    depends_on: [cross_model_review]
+    when: "exists(vars.pr_number) && vars.pr_number != ''"
+    watch:
+      command: "gh pr view {{vars.pr_number}} --json reviews,statusCheckRollup"
+      interval: 30s
+      timeout: 2h
+      max_polls: 240
+      item_key_path: "reviews.#.id"
+      trigger_when: "len(new_items) > 0 || statusCheckRollup.state == 'FAILURE'"
+      mode: once
+      on_timeout: suspend
+
+  - id: final_verify
+    kind: pod
+    title: 6. Final Verifier & Delivery Report
+    depends_on: [wait_pr_checks]
+    role: verifier
+    produces_artifact: final_delivery_report
+    pod:
+      mode: single
+      workspace: inherit
+      max_retries: 1
+      guardrails:
+        protected_paths: [".env*", "*.pem", "*.key", "secrets*"]
+        on_scope_violation: fail
+        timeout_sec: 420
+        max_turns: 5
+    prompt: |
+      Re-verify HEAD against acceptance_contract and resolved findings. Publish final_delivery_report with changed files and test results.
+
+  - id: hitl_approve
+    kind: hitl_gate
+    title: 7. Human Approval & Merge
+    depends_on: [final_verify]
+    auto_verify_diff_on_mention: true
+    requires_explicit_approval_for: [local_merge]

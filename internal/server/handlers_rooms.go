@@ -57,13 +57,14 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		PlaybookID    string `json:"playbookId"`
-		Title         string `json:"title"`
-		WorkspaceMode string `json:"workspaceMode"`
-		RepoPath      string `json:"repoPath"`
-		BaseBranch    string `json:"baseBranch"`
-		Prompt        string `json:"prompt"`
-		AutoStart     *bool  `json:"autoStart"`
+		PlaybookID    string         `json:"playbookId"`
+		Title         string         `json:"title"`
+		WorkspaceMode string         `json:"workspaceMode"`
+		RepoPath      string         `json:"repoPath"`
+		BaseBranch    string         `json:"baseBranch"`
+		Prompt        string         `json:"prompt"`
+		AutoStart     *bool          `json:"autoStart"`
+		Vars          map[string]any `json:"vars"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -80,6 +81,10 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 			body.WorkspaceMode = domain.WorkspaceScratchRO
 		}
 	}
+	var ctxMeta map[string]any
+	if len(body.Vars) > 0 {
+		ctxMeta = map[string]any{"vars": body.Vars}
+	}
 	rm := domain.Room{
 		PlaybookID:    strings.TrimSpace(body.PlaybookID),
 		Title:         strings.TrimSpace(body.Title),
@@ -87,6 +92,7 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		WorkspaceMode: body.WorkspaceMode,
 		RepoPath:      strings.TrimSpace(body.RepoPath),
 		BaseBranch:    body.BaseBranch,
+		ContextMeta:   ctxMeta,
 	}
 	if err := s.store.CreateRoom(r.Context(), &rm); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -197,6 +203,68 @@ func (s *Server) handleListHITL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"hitlCheckpoints": cps})
+}
+
+func (s *Server) handleListHITLResolutions(w http.ResponseWriter, r *http.Request) {
+	res, err := s.store.ListHITLResolutions(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hitlResolutions": res})
+}
+
+func (s *Server) handleOverrideHITLResolution(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "engine unavailable")
+		return
+	}
+	roomID := r.PathValue("id")
+	resID := r.PathValue("resId")
+	var body struct {
+		Note  string `json:"note"`
+		Pause *bool  `json:"pause"`
+	}
+	_ = decodeJSONBody(r, &body)
+	pause := body.Pause == nil || *body.Pause
+	updated, cp, err := s.engine.HITL().OverrideResolution(r.Context(), roomID, resID, body.Note, pause)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resolution": updated,
+		"checkpoint": cp,
+		"overridden": true,
+	})
+}
+
+func (s *Server) handleListWatchCursors(w http.ResponseWriter, r *http.Request) {
+	cursors, err := s.store.ListWatchCursorsByRoom(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"watchCursors": cursors})
+}
+
+func (s *Server) handleTriggerWatch(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "engine unavailable")
+		return
+	}
+	roomID := r.PathValue("id")
+	stageID := r.PathValue("stageId")
+	if _, err := s.store.GetRoom(r.Context(), roomID); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	triggered := s.engine.TriggerWatchNow(roomID, stageID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"roomId":    roomID,
+		"stageId":   stageID,
+		"triggered": triggered,
+	})
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {

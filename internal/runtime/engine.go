@@ -40,34 +40,39 @@ type Engine struct {
 	hitl         *HITLCoordinator
 	pmCurator    *PMCurator
 
-	runsMu     sync.Mutex
-	activeRuns map[string]context.CancelFunc // runID -> cancel
-	steerMu    sync.Mutex
-	steers     map[string][]string // roomID -> pending steer notes
+	runsMu        sync.Mutex
+	activeRuns    map[string]context.CancelFunc // runID -> cancel
+	steerMu       sync.Mutex
+	steers        map[string][]string // roomID -> pending steer notes
+	watchMu       sync.Mutex
+	watchTriggers map[string]chan struct{} // roomID:stageID -> trigger now
 }
 
 func NewEngine(opts EngineOpts) *Engine {
 	reg := agy.NewSessionRegistry()
 	runner := agy.NewPodRunner(reg)
 	e := &Engine{
-		store:        opts.Store,
-		cfg:          opts.Config,
-		playbooks:    make(map[string]playbook.Playbook, len(opts.Playbooks)),
-		tracer:       opts.Tracer,
-		emitEventFn:  opts.EmitEvent,
-		workspaceMgr: agy.NewWorkspaceManager(opts.Config.DataDir),
-		compiler:     agy.NewCompiler(),
-		registry:     reg,
-		podRunner:    runner,
-		activeRuns:   map[string]context.CancelFunc{},
-		steers:       map[string][]string{},
+		store:         opts.Store,
+		cfg:           opts.Config,
+		playbooks:     make(map[string]playbook.Playbook, len(opts.Playbooks)),
+		tracer:        opts.Tracer,
+		emitEventFn:   opts.EmitEvent,
+		workspaceMgr:  agy.NewWorkspaceManager(opts.Config.DataDir),
+		compiler:      agy.NewCompiler(),
+		registry:      reg,
+		podRunner:     runner,
+		activeRuns:    map[string]context.CancelFunc{},
+		steers:        map[string][]string{},
+		watchTriggers: map[string]chan struct{}{},
 	}
 	for k, v := range opts.Playbooks {
 		e.playbooks[k] = v
 	}
 	e.hitl = NewHITLCoordinator(opts.Store, e.emitEvent)
+	e.hitl.Configure(opts.Config, runner, reg, opts.Tracer, e.GetPlaybook)
 	e.pmCurator = NewPMCurator(opts.Store, opts.Config, runner, e.emitEvent)
 	e.hitl.SetAutoResumeHandler(e.handleAutoResumeHITL)
+	e.hitl.SetOverrideHooks(e.SteerRoom, e.pauseRunForOverride)
 	return e
 }
 
@@ -270,10 +275,32 @@ func (e *Engine) handleAutoResumeHITL(ctx context.Context, cp domain.HITLCheckpo
 				_ = e.store.UpdateRunState(ctx, run.ID, domain.RunFailed, run.CurrentStageID, run.ResumeCursor, true)
 				_ = e.store.UpdateRoomStatus(ctx, cp.RoomID, domain.RoomFailed)
 			} else {
+				if strings.EqualFold(strings.TrimSpace(cp.Decision), "Skip & Continue") && run.ResumeCursor.WatchStageID != "" {
+					run.ResumeCursor.CompletedNodes = append(run.ResumeCursor.CompletedNodes, run.ResumeCursor.WatchStageID)
+					run.ResumeCursor.WatchStageID = ""
+					_ = e.store.UpdateRunState(ctx, run.ID, run.Status, run.CurrentStageID, run.ResumeCursor, false)
+				}
 				_, _ = e.ResumeRun(ctx, cp.RoomID, run.ID, cp.Note)
 			}
 		}
 	}
+}
+
+func (e *Engine) pauseRunForOverride(ctx context.Context, roomID, runID, checkpointID string) {
+	if e.store != nil && runID != "" {
+		if run, err := e.store.GetRun(ctx, runID); err == nil && run.Status == domain.RunRunning {
+			cur := run.ResumeCursor
+			cur.PausedAtHitlID = checkpointID
+			_ = e.store.UpdateRunState(ctx, runID, domain.RunWaitingHITL, run.CurrentStageID, cur, false)
+		}
+	}
+	e.runsMu.Lock()
+	cancel := e.activeRuns[runID]
+	e.runsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	e.registry.CancelRoom(roomID)
 }
 
 func (e *Engine) StartRun(ctx context.Context, roomID, triggerKind, prompt string) (domain.Run, error) {
@@ -478,6 +505,9 @@ func (e *Engine) executeDAG(ctx context.Context, rm domain.Room, pb playbook.Pla
 	// Sequential-topological pass: pick stages whose dependencies are satisfied until done or paused
 	for {
 		if ctx.Err() != nil {
+			if curRun, rerr := e.store.GetRun(context.Background(), run.ID); rerr == nil && curRun.Status == domain.RunWaitingHITL {
+				return
+			}
 			_ = e.store.UpdateRunState(context.Background(), run.ID, domain.RunCancelled, "", st.cursor, true)
 			return
 		}
@@ -500,6 +530,36 @@ func (e *Engine) executeDAG(ctx context.Context, rm domain.Room, pb playbook.Pla
 			}
 		}
 		if nextStage == nil {
+			looped := false
+			for i := len(pb.Stages) - 1; i >= 0; i-- {
+				ws := pb.Stages[i]
+				if ws.Kind == "watch" && ws.Watch != nil && strings.EqualFold(ws.Watch.Mode, "loop") && st.completed[ws.ID] && !st.skipped[ws.ID] {
+					capLoops := ws.MaxLoops
+					if capLoops <= 0 {
+						capLoops = 5
+					}
+					jumpKey := ws.ID + ":watch_loop"
+					st.mu.Lock()
+					used := st.jumpCounts[jumpKey]
+					canLoop := used < capLoops
+					if canLoop {
+						used++
+						st.jumpCounts[jumpKey] = used
+						st.cursor.OuterLoop = used
+					}
+					st.mu.Unlock()
+					if canLoop {
+						st.resetStageRange(pb.Stages, i, len(pb.Stages)-1)
+						e.postSystemMessage(ctx, rm.ID, run.ID, "", domain.MsgKindWatch, "Watch Loop",
+							fmt.Sprintf("Watch stage `%s` loop iteration %d/%d: resuming poll for next event batch.", ws.ID, used, capLoops))
+						looped = true
+						break
+					}
+				}
+			}
+			if looped {
+				continue
+			}
 			break
 		}
 
@@ -518,6 +578,10 @@ func (e *Engine) executeDAG(ctx context.Context, rm domain.Room, pb playbook.Pla
 
 		status, jumpStage, err := e.runStage(ctx, st, *nextStage, stageExec.ID)
 		if err != nil {
+			if curRun, rerr := e.store.GetRun(context.Background(), run.ID); rerr == nil && curRun.Status == domain.RunWaitingHITL {
+				_ = e.store.FinishStageExecution(context.Background(), stageExec.ID, domain.StageWaitingHITL, "", nil, nil)
+				return
+			}
 			_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageFailed, "", nil, nil)
 			_ = e.store.UpdateRunState(context.Background(), run.ID, domain.RunFailed, nextStage.ID, st.cursor, true)
 			_ = e.store.UpdateRoomStatus(context.Background(), rm.ID, domain.RoomFailed)
@@ -527,12 +591,24 @@ func (e *Engine) executeDAG(ctx context.Context, rm domain.Room, pb playbook.Pla
 		}
 
 		if status == domain.StageWaitingHITL {
-			_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageSucceeded, "", nil, nil)
-			st.markCompleted(nextStage.ID)
+			if nextStage.Kind == "watch" {
+				_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageWaitingHITL, "", nil, nil)
+				st.cursor.WatchStageID = nextStage.ID
+			} else {
+				_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageSucceeded, "", nil, nil)
+				st.markCompleted(nextStage.ID)
+			}
 			_ = e.store.UpdateRunState(ctx, run.ID, domain.RunWaitingHITL, nextStage.ID, st.cursor, false)
 			_ = e.store.UpdateRoomStatus(ctx, rm.ID, domain.RoomWaitingHITL)
 			e.emitEvent(domain.SSEEvent{Type: "run.waiting_hitl", RoomID: rm.ID, Payload: map[string]any{"runId": run.ID, "stageId": nextStage.ID}})
 			return
+		}
+
+		if status == domain.StageSkipped {
+			_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageSkipped, "", nil, nil)
+			st.markSkipped(nextStage.ID)
+			e.emitEvent(domain.SSEEvent{Type: "stage.finished", RoomID: rm.ID, Payload: stageExec})
+			continue
 		}
 
 		_ = e.store.FinishStageExecution(ctx, stageExec.ID, domain.StageSucceeded, "", nil, nil)
@@ -593,6 +669,18 @@ func (e *Engine) runStage(ctx context.Context, st *execState, stage playbook.Sta
 	rm := st.getRoom()
 	pb := st.playbook
 
+	if expr := strings.TrimSpace(stage.When); expr != "" {
+		ok, err := gate.EvaluateExpr(expr, buildStageWhenEnv(rm, st.artifactsSnapshot()))
+		if err != nil {
+			return domain.StageFailed, "", fmt.Errorf("evaluate stage %q when %q: %w", stage.ID, expr, err)
+		}
+		if !ok {
+			e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindSystem, "Stage Skipped",
+				fmt.Sprintf("Skipped stage `%s` (`when: %s` evaluated to false).", stage.ID, expr))
+			return domain.StageSkipped, "", nil
+		}
+	}
+
 	switch stage.Kind {
 	case "pod":
 		_, err := e.executePodStage(ctx, st, stage, stageExecID, stage.Role, "", "", pb.Roles[stage.Role].ReadOnly)
@@ -601,6 +689,9 @@ func (e *Engine) runStage(ctx context.Context, st *execState, stage playbook.Sta
 	case "supervisor":
 		err := e.executeSupervisorStage(ctx, st, stage, stageExecID)
 		return domain.StageSucceeded, "", err
+
+	case "watch":
+		return e.executeWatchStage(ctx, st, stage, stageExecID)
 
 	case "command_gate":
 		cwd := firstNonEmpty(rm.WorktreePath, rm.RepoPath)

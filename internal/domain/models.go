@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 // Actor kinds
 const (
 	ActorHuman  = "human"
@@ -30,6 +32,12 @@ const (
 	PodModeSubagent = "subagent"
 	PodModeWorkflow = "workflow"
 	PodModeSwarm    = "swarm"
+	PodModeBoost    = "boost"
+	PodModeTeamwork = "teamwork"
+
+	TeamworkIntegrityDevelopment = "development"
+	TeamworkIntegrityDemo        = "demo"
+	TeamworkIntegrityBenchmark   = "benchmark"
 
 	AgyWorkspaceInherit = "inherit"
 	AgyWorkspaceShare   = "share"
@@ -56,15 +64,21 @@ const (
 	RunCancelled      = "CANCELLED"
 )
 
-// StageExecution statuses
+// StageExecution & Watch statuses
 const (
 	StagePending       = "PENDING"
 	StageRunning       = "RUNNING"
+	StageWatching      = "WATCHING"
 	StageWaitingHITL   = "WAITING_HITL"
 	StageSucceeded     = "SUCCEEDED"
 	StageFailed        = "FAILED"
 	StageSkipped       = "SKIPPED"
 	StageEarlyFinished = "EARLY_FINISHED"
+
+	WatchStatusWatching  = "WATCHING"
+	WatchStatusTriggered = "TRIGGERED"
+	WatchStatusTimedOut  = "TIMED_OUT"
+	WatchStatusCancelled = "CANCELLED"
 )
 
 // ExecutionAttempt & Pod statuses
@@ -77,13 +91,22 @@ const (
 	AttemptSuspended = "SUSPENDED_HITL"
 )
 
-// HITLCheckpoint statuses
+// HITLCheckpoint statuses & Auto-Answer audit constants
 const (
 	HITLWaiting  = "WAITING_HITL"
 	HITLApproved = "APPROVED"
 	HITLRejected = "REJECTED"
 	HITLResumed  = "RESUMED"
 	HITLExpired  = "EXPIRED"
+
+	ImpactLow          = "low"
+	ImpactMedium       = "medium"
+	ImpactHigh         = "high"
+	ImpactIrreversible = "irreversible"
+
+	HITLResolvedBySystem0Escalated = "SYSTEM0_ESCALATED"
+	HITLResolvedBySystem1Auto      = "SYSTEM1_AUTO"
+	HITLResolvedByHuman            = "HUMAN"
 )
 
 // DebateFinding severities, statuses & verdicts
@@ -112,23 +135,26 @@ const (
 	MsgKindGateResult   = "gate_result"
 	MsgKindGuardrail    = "guardrail"
 	MsgKindHITL         = "hitl"
+	MsgKindWatch        = "watch"
 	MsgKindSystem       = "system"
 
 	// Trace span kinds & statuses
-	SpanKindRun           = "run"
-	SpanKindStage         = "stage"
-	SpanKindPod           = "pod"
-	SpanKindSubagent      = "subagent"
-	SpanKindSwarmWorker   = "swarm_worker"
-	SpanKindGuardrail     = "guardrail"
-	SpanKindLeadRound     = "lead_round"
-	SpanKindLeadTool      = "lead_tool"
-	SpanKindAttempt       = "attempt"
-	SpanKindSystem0Gate   = "system0_gate"
-	SpanKindSystem1Router = "system1_router"
-	SpanKindPMCurate      = "pm_curate"
-	SpanKindHITLWait      = "hitl_wait"
-	SpanKindHumanSteer    = "human_steer"
+	SpanKindRun               = "run"
+	SpanKindStage             = "stage"
+	SpanKindPod               = "pod"
+	SpanKindSubagent          = "subagent"
+	SpanKindSwarmWorker       = "swarm_worker"
+	SpanKindGuardrail         = "guardrail"
+	SpanKindLeadRound         = "lead_round"
+	SpanKindLeadTool          = "lead_tool"
+	SpanKindAttempt           = "attempt"
+	SpanKindSystem0Gate       = "system0_gate"
+	SpanKindSystem0Watch      = "system0_watch"
+	SpanKindSystem1Router     = "system1_router"
+	SpanKindSystem1HITLTriage = "system1_hitl_triage"
+	SpanKindPMCurate          = "pm_curate"
+	SpanKindHITLWait          = "hitl_wait"
+	SpanKindHumanSteer        = "human_steer"
 
 	SpanStatusOK       = "OK"
 	SpanStatusError    = "ERROR"
@@ -187,6 +213,7 @@ type ResumeCursor struct {
 	LastFeedback    string   `json:"last_feedback,omitempty"`
 	PausedAtHitlID  string   `json:"paused_at_hitl_id,omitempty"`
 	PausedConvID    string   `json:"paused_conv_id,omitempty"`
+	WatchStageID    string   `json:"watch_stage_id,omitempty"`
 }
 
 type Run struct {
@@ -266,26 +293,43 @@ type PodGuardrails struct {
 	RequireCleanGit  bool     `yaml:"require_clean_git,omitempty" json:"requireCleanGit,omitempty"`
 }
 
+// RoleOrchestratorConfig configures Antigravity's dual-model Orchestrator (Planner + Executor).
+type RoleOrchestratorConfig struct {
+	Enabled  bool   `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Planner  string `yaml:"planner,omitempty" json:"planner,omitempty"`
+	Executor string `yaml:"executor,omitempty" json:"executor,omitempty"`
+}
+
+// IsActive reports whether dual-model Orchestrator mode is configured for the role.
+func (c *RoleOrchestratorConfig) IsActive() bool {
+	if c == nil {
+		return false
+	}
+	return c.Enabled || strings.TrimSpace(c.Planner) != "" || strings.TrimSpace(c.Executor) != ""
+}
+
 // PodTicket represents a bounded work order issued by System 2 / DAG Engine to an Agy Execution Pod.
 type PodTicket struct {
-	ID                string        `json:"id"`
-	RoomID            string        `json:"roomId"`
-	RunID             string        `json:"runId"`
-	StageExecID       string        `json:"stageExecId,omitempty"`
-	StageID           string        `json:"stageId"`
-	RoleID            string        `json:"roleId"`
-	Mode              string        `json:"mode"`      // single | subagent | workflow | swarm
-	Workspace         string        `json:"workspace"` // inherit | share | branch
-	Model             string        `json:"model,omitempty"`
-	Effort            string        `json:"effort,omitempty"`
-	WorkerRoles       []string      `json:"workerRoles,omitempty"`
-	Prompt            string        `json:"prompt"`
-	Guardrails        PodGuardrails `json:"guardrails"`
-	AgyConversationID string        `json:"agyConversationId,omitempty"`
-	ChildConvIDs      []string      `json:"childConvIds,omitempty"`
-	Status            string        `json:"status"`
-	CreatedAt         string        `json:"createdAt"`
-	FinishedAt        string        `json:"finishedAt,omitempty"`
+	ID                string                  `json:"id"`
+	RoomID            string                  `json:"roomId"`
+	RunID             string                  `json:"runId"`
+	StageExecID       string                  `json:"stageExecId,omitempty"`
+	StageID           string                  `json:"stageId"`
+	RoleID            string                  `json:"roleId"`
+	Mode              string                  `json:"mode"`      // single | subagent | workflow | swarm | boost | teamwork
+	Workspace         string                  `json:"workspace"` // inherit | share | branch
+	Model             string                  `json:"model,omitempty"`
+	Effort            string                  `yaml:"effort,omitempty" json:"effort,omitempty"`
+	Orchestrator      *RoleOrchestratorConfig `json:"orchestrator,omitempty"`
+	TeamworkIntegrity string                  `json:"teamworkIntegrity,omitempty"`
+	WorkerRoles       []string                `json:"workerRoles,omitempty"`
+	Prompt            string                  `json:"prompt"`
+	Guardrails        PodGuardrails           `json:"guardrails"`
+	AgyConversationID string                  `json:"agyConversationId,omitempty"`
+	ChildConvIDs      []string                `json:"childConvIds,omitempty"`
+	Status            string                  `json:"status"`
+	CreatedAt         string                  `json:"createdAt"`
+	FinishedAt        string                  `json:"finishedAt,omitempty"`
 }
 
 type VerifyCommandResult struct {
@@ -457,6 +501,41 @@ type SharedContextSnapshot struct {
 	CreatedAt    string            `json:"createdAt"`
 }
 
+type WatchCursor struct {
+	RunID         string   `json:"runId"`
+	StageID       string   `json:"stageId"`
+	RoomID        string   `json:"roomId"`
+	PollCount     int      `json:"pollCount"`
+	MaxPolls      int      `json:"maxPolls"`
+	LastHash      string   `json:"lastHash,omitempty"`
+	LastExitCode  int      `json:"lastExitCode"`
+	SeenKeysJSON  string   `json:"-"`
+	SeenKeys      []string `json:"seenKeys,omitempty"`
+	DeltaArtifact string   `json:"deltaArtifact,omitempty"`
+	DeltaCount    int      `json:"deltaCount"`
+	NextPollAt    string   `json:"nextPollAt"`
+	ExpiresAt     string   `json:"expiresAt"`
+	Status        string   `json:"status"` // WATCHING | TRIGGERED | TIMED_OUT | CANCELLED
+	UpdatedAt     string   `json:"updatedAt,omitempty"`
+}
+
+type HITLResolution struct {
+	ID                string  `json:"id"`
+	RunID             string  `json:"runId"`
+	RoomID            string  `json:"roomId"`
+	StageID           string  `json:"stageId"`
+	CheckpointID      string  `json:"checkpointId,omitempty"`
+	Question          string  `json:"question"`
+	ImpactLevel       string  `json:"impactLevel,omitempty"`
+	ResolvedBy        string  `json:"resolvedBy"` // SYSTEM0_ESCALATED | SYSTEM1_AUTO | HUMAN
+	Confidence        float64 `json:"confidence"`
+	EvidenceQuote     string  `json:"evidenceQuote,omitempty"`
+	RiskReason        string  `json:"riskReason,omitempty"`
+	Answer            string  `json:"answer,omitempty"`
+	OverriddenByHuman bool    `json:"overriddenByHuman"`
+	CreatedAt         string  `json:"createdAt"`
+}
+
 type RoomDetail struct {
 	Room                 Room                    `json:"room"`
 	ChildRooms           []Room                  `json:"childRooms"`
@@ -468,6 +547,8 @@ type RoomDetail struct {
 	PodTickets           []PodTicket             `json:"podTickets"`
 	GuardrailReports     []GuardrailReport       `json:"guardrailReports"`
 	HitlCheckpoints      []HITLCheckpoint        `json:"hitlCheckpoints"`
+	HitlResolutions      []HITLResolution        `json:"hitlResolutions"`
+	WatchCursors         []WatchCursor           `json:"watchCursors"`
 	DecisionGateLogs     []DecisionGateLog       `json:"decisionGateLogs"`
 	Messages             []RoomMessage           `json:"messages"`
 	Artifacts            []Artifact              `json:"artifacts"`

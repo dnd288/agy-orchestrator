@@ -7,7 +7,7 @@ workspace_mode: git_worktree
 
 orchestrator:
   enabled: true
-  model: gemini-4-hydrogen-low
+  model: gemini-helium-low
   max_context_bytes: 16384
   timeout_ms: 25000
 
@@ -33,7 +33,10 @@ roles:
     label: System 2 Studio Lead
     mention: "@lead"
     model: gemini-pro-orchestrator-neon
-    effort: high
+    orchestrator:
+      enabled: true
+      planner: gemini-4-neon-high
+      executor: gemini-helium-high
     skills: [ao-pod-discipline, ao-swarm-coordination]
     can_write_artifacts: [release_dossier]
 

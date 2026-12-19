@@ -228,6 +228,7 @@ func (wm *WorkspaceManager) GetHeadSHA(dir string) string {
 func DefaultRuntimeExcludePatterns() []string {
 	return []string{
 		".ao/runtime/",
+		".ao/artifacts/",
 		".ao/workflows/",
 		".ao/swarm_brief.md",
 		".agents/rules/ao-pod-contract.md",

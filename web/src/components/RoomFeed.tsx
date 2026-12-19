@@ -4,9 +4,10 @@ import type { RoomDetail } from "../types";
 import { api } from "../lib/api";
 import { formatTimeShort } from "../lib/format";
 import { GuardrailCard } from "./GuardrailCard";
-import { HitlResumeBanner } from "./HitlResumeBanner";
+import { HitlAutoResolvedPanel } from "./HitlAutoResolvedPanel";
 import { getInitials, getRoleTone, RoleTag, RuntimeModelBadge } from "./IdentityBadges";
 import { RichText } from "./RichText";
+import { WatchStatusCard } from "./WatchStatusCard";
 import { WorkerCard } from "./WorkerCard";
 
 type FeedItem =
@@ -115,14 +116,21 @@ export const RoomFeed: React.FC<{
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4">
-        <div className="mx-auto max-w-[var(--wm-thread-max-w)] space-y-3">
-          {pendingCheckpoints.map((cp) => (
-            <HitlResumeBanner key={cp.id} roomId={detail.room.id} checkpoint={cp} onResolved={onRefresh} />
+      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
+        <div className="mx-auto max-w-[var(--wm-thread-max-w)] space-y-3.5">
+          {(detail.watchCursors ?? []).map((wc) => (
+            <WatchStatusCard key={`${wc.runId}-${wc.stageId}`} roomId={detail.room.id} cursor={wc} onTriggered={onRefresh} />
           ))}
 
+          <HitlAutoResolvedPanel
+            roomId={detail.room.id}
+            pendingCheckpoints={pendingCheckpoints}
+            resolutions={detail.hitlResolutions ?? []}
+            onRefresh={onRefresh}
+          />
+
           {timeline.length === 0 ? (
-            <div className="py-16 text-center text-[13px] text-[var(--fg-tertiary)]">
+            <div className="py-16 text-center text-[13px] text-[var(--fg-muted)]">
               Waiting for run events...
             </div>
           ) : (
@@ -160,12 +168,12 @@ export const RoomFeed: React.FC<{
 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                         <span className="text-[13px] font-semibold text-[var(--fg-strong)]">{displayName}</span>
                         {msg.authorBadge ? <RoleTag label={msg.authorBadge} toneHint={msg.actorSlug || msg.authorBadge} /> : null}
                         {msg.createdVia ? <RuntimeModelBadge harness={msg.createdVia} /> : null}
                       </div>
-                      <span className="text-[11px] font-mono text-[var(--fg-tertiary)] shrink-0">
+                      <span className="text-[11px] font-mono text-[var(--fg-muted)] shrink-0">
                         {formatTimeShort(msg.createdAt)}
                       </span>
                     </div>
@@ -180,12 +188,12 @@ export const RoomFeed: React.FC<{
       </div>
 
       {/* Bottom Live Steer / Note Composer */}
-      <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 sm:px-6 py-3">
-        <div className="mx-auto max-w-[var(--wm-thread-max-w)]">
+      <div className="border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3 sm:px-6 py-2.5 sm:py-3 shrink-0">
+        <div className="mx-auto max-w-[var(--wm-thread-max-w)] space-y-1.5">
           {steerNotice ? (
-            <div className="mb-2 text-[11.5px] font-mono text-[var(--fg-secondary)]">{steerNotice}</div>
+            <div className="text-[11.5px] font-mono text-[var(--fg-secondary)]">{steerNotice}</div>
           ) : null}
-          <form onSubmit={sendMessageOrSteer} className="flex flex-wrap items-center gap-2">
+          <form onSubmit={sendMessageOrSteer} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <input
               type="text"
               value={composer}
@@ -196,28 +204,30 @@ export const RoomFeed: React.FC<{
                   ? "Live steer active agy Pod via stdin stream-json..."
                   : "Post note or context update to room..."
               }
-              className="flex-1 min-w-[220px] px-3 py-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-default)] text-[13px] text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+              className="flex-1 min-w-0 min-h-[42px] sm:min-h-[38px] px-3 py-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] text-[13px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)]"
             />
-            <button
-              type="submit"
-              disabled={busy || !composer.trim()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[var(--cta-bg)] text-[var(--cta-fg)] hover:bg-[var(--cta-hover)] text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
-            >
-              {isRunning ? <Zap className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-              {isRunning ? "Live Steer" : "Send"}
-            </button>
-
-            {detail.room.status !== "APPROVED" && detail.room.status !== "MERGED" ? (
+            <div className="flex items-center gap-2 shrink-0">
               <button
-                type="button"
-                disabled={busy}
-                onClick={() => approveAndMaybeMerge(detail.room.workspaceMode === "git_worktree")}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:bg-[var(--bg-surface-hover)] text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                type="submit"
+                disabled={busy || !composer.trim()}
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[42px] sm:min-h-[38px] rounded-md bg-[var(--cta-bg)] text-[var(--cta-fg)] hover:bg-[var(--cta-hover)] text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
               >
-                <CheckCheck className="w-3.5 h-3.5 text-[var(--status-pass)]" />
-                {detail.room.workspaceMode === "git_worktree" ? "Approve & Merge" : "Approve"}
+                {isRunning ? <Zap className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
+                {isRunning ? "Live Steer" : "Send"}
               </button>
-            ) : null}
+
+              {detail.room.status !== "APPROVED" && detail.room.status !== "MERGED" ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => approveAndMaybeMerge(detail.room.workspaceMode === "git_worktree")}
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 min-h-[42px] sm:min-h-[38px] rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:bg-[var(--bg-surface-hover)] text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCheck className="w-3.5 h-3.5 text-[var(--status-pass)]" />
+                  {detail.room.workspaceMode === "git_worktree" ? "Approve & Merge" : "Approve"}
+                </button>
+              ) : null}
+            </div>
           </form>
         </div>
       </div>

@@ -1,6 +1,11 @@
 package playbook
 
-import "agy-orchestrator/internal/domain"
+import (
+	"strings"
+
+	"agy-orchestrator/internal/config"
+	"agy-orchestrator/internal/domain"
+)
 
 type OrchestratorConfig struct {
 	Enabled         *bool  `yaml:"enabled,omitempty" json:"enabled,omitempty"`
@@ -24,38 +29,110 @@ func (c *SharedContextConfig) IsEnabled() bool {
 	return c == nil || c.Enabled == nil || *c.Enabled
 }
 
+type HITLAutoAnswerConfig struct {
+	Enabled                *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	ConfidenceThreshold    float64  `yaml:"confidence_threshold,omitempty" json:"confidenceThreshold,omitempty"`
+	MaxAutoAnswersPerStage int      `yaml:"max_auto_answers_per_stage,omitempty" json:"maxAutoAnswersPerStage,omitempty"`
+	ExtraEscalationTerms   []string `yaml:"extra_escalation_terms,omitempty" json:"extraEscalationTerms,omitempty"`
+	Provider               string   `yaml:"provider,omitempty" json:"provider,omitempty"`
+}
+
+func (c *HITLAutoAnswerConfig) IsEnabled() bool {
+	return c == nil || c.Enabled == nil || *c.Enabled
+}
+
+func (c *HITLAutoAnswerConfig) EffectiveThreshold() float64 {
+	if c == nil || c.ConfidenceThreshold <= 0 {
+		return 0.85
+	}
+	return c.ConfidenceThreshold
+}
+
+func (c *HITLAutoAnswerConfig) EffectiveMaxPerStage() int {
+	if c == nil || c.MaxAutoAnswersPerStage <= 0 {
+		return 2
+	}
+	return c.MaxAutoAnswersPerStage
+}
+
+type WatchConfig struct {
+	Command        string `yaml:"command" json:"command"`
+	Interval       string `yaml:"interval,omitempty" json:"interval,omitempty"`
+	Timeout        string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	CommandTimeout string `yaml:"command_timeout,omitempty" json:"commandTimeout,omitempty"`
+	MaxPolls       int    `yaml:"max_polls,omitempty" json:"maxPolls,omitempty"`
+	ItemKeyPath    string `yaml:"item_key_path,omitempty" json:"itemKeyPath,omitempty"`
+	TriggerWhen    string `yaml:"trigger_when,omitempty" json:"triggerWhen,omitempty"`
+	Mode           string `yaml:"mode,omitempty" json:"mode,omitempty"`             // once | loop
+	OnTimeout      string `yaml:"on_timeout,omitempty" json:"onTimeout,omitempty"` // suspend | fail | skip
+	OnTrigger      string `yaml:"on_trigger,omitempty" json:"onTrigger,omitempty"`
+	FilterPrompt   string `yaml:"filter_prompt,omitempty" json:"filterPrompt,omitempty"`
+	FilterProvider string `yaml:"filter_provider,omitempty" json:"filterProvider,omitempty"`
+}
+
 type Playbook struct {
-	APIVersion    string               `yaml:"api_version,omitempty" json:"apiVersion,omitempty"`
-	ID            string               `yaml:"id" json:"id"`
-	Name          string               `yaml:"name" json:"name"`
-	Description   string               `yaml:"description,omitempty" json:"description,omitempty"`
-	WorkspaceMode string               `yaml:"workspace_mode" json:"workspaceMode"`
-	Source        string               `yaml:"-" json:"source,omitempty"` // embedded | global | project
-	ProjectPath   string               `yaml:"-" json:"projectPath,omitempty"`
-	Orchestrator  OrchestratorConfig   `yaml:"orchestrator,omitempty" json:"orchestrator,omitempty"`
-	SharedContext *SharedContextConfig `yaml:"shared_context,omitempty" json:"sharedContext,omitempty"`
-	Roles         map[string]Role      `yaml:"roles" json:"roles"`
-	Stages        []Stage              `yaml:"stages" json:"stages"`
+	APIVersion    string                `yaml:"api_version,omitempty" json:"apiVersion,omitempty"`
+	ID            string                `yaml:"id" json:"id"`
+	Name          string                `yaml:"name" json:"name"`
+	Description   string                `yaml:"description,omitempty" json:"description,omitempty"`
+	WorkspaceMode string                `yaml:"workspace_mode" json:"workspaceMode"`
+	Source        string                `yaml:"-" json:"source,omitempty"` // embedded | global | project
+	ProjectPath   string                `yaml:"-" json:"projectPath,omitempty"`
+	Orchestrator  OrchestratorConfig    `yaml:"orchestrator,omitempty" json:"orchestrator,omitempty"`
+	SharedContext *SharedContextConfig  `yaml:"shared_context,omitempty" json:"sharedContext,omitempty"`
+	HITL          *HITLAutoAnswerConfig `yaml:"hitl,omitempty" json:"hitl,omitempty"`
+	Roles         map[string]Role       `yaml:"roles" json:"roles"`
+	Stages        []Stage               `yaml:"stages" json:"stages"`
 }
 
 type Role struct {
-	Archetype         string   `yaml:"archetype,omitempty" json:"archetype,omitempty"`
-	Label             string   `yaml:"label" json:"label"`
-	Mention           string   `yaml:"mention" json:"mention"`
-	Model             string   `yaml:"model,omitempty" json:"model,omitempty"`
-	Effort            string   `yaml:"effort,omitempty" json:"effort,omitempty"` // none | low | medium | high | xhigh | max
-	ReadOnly          bool     `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
-	Skills            []string `yaml:"skills,omitempty" json:"skills,omitempty"`
-	CanWriteArtifacts []string `yaml:"can_write_artifacts,omitempty" json:"canWriteArtifacts,omitempty"`
-	Soul              string   `yaml:"soul,omitempty" json:"soul,omitempty"`
+	Archetype         string                         `yaml:"archetype,omitempty" json:"archetype,omitempty"`
+	Label             string                         `yaml:"label" json:"label"`
+	Mention           string                         `yaml:"mention" json:"mention"`
+	Model             string                         `yaml:"model,omitempty" json:"model,omitempty"`
+	Effort            string                         `yaml:"effort,omitempty" json:"effort,omitempty"` // none | low | medium | high | xhigh | max
+	Orchestrator      *domain.RoleOrchestratorConfig `yaml:"orchestrator,omitempty" json:"orchestrator,omitempty"`
+	ReadOnly          bool                           `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
+	Skills            []string                       `yaml:"skills,omitempty" json:"skills,omitempty"`
+	CanWriteArtifacts []string                       `yaml:"can_write_artifacts,omitempty" json:"canWriteArtifacts,omitempty"`
+	Soul              string                         `yaml:"soul,omitempty" json:"soul,omitempty"`
+}
+
+// UsesOrchestrator returns true if this role uses Antigravity dual-model Orchestrator mode.
+func (r Role) UsesOrchestrator() bool {
+	return (r.Orchestrator != nil && r.Orchestrator.IsActive()) || config.IsOrchestratorModel(r.Model)
+}
+
+// EffectiveModel returns the CLI --model value for this role.
+func (r Role) EffectiveModel() string {
+	m := strings.TrimSpace(r.Model)
+	if !r.UsesOrchestrator() {
+		return m
+	}
+	if config.IsOrchestratorModel(m) {
+		return m
+	}
+	if r.Orchestrator != nil && strings.Contains(strings.ToLower(r.Orchestrator.Planner), "carbon") && strings.TrimSpace(r.Orchestrator.Executor) == "" {
+		return "gemini-pro-orchestrator"
+	}
+	return "gemini-pro-orchestrator-neon"
+}
+
+// EffectiveEffort returns standalone --effort when applicable (empty when Orchestrator is active).
+func (r Role) EffectiveEffort() string {
+	if r.UsesOrchestrator() {
+		return ""
+	}
+	return strings.TrimSpace(r.Effort)
 }
 
 type PodConfig struct {
-	Mode        string               `yaml:"mode,omitempty" json:"mode,omitempty"`           // single | subagent | workflow | swarm
-	Workspace   string               `yaml:"workspace,omitempty" json:"workspace,omitempty"` // inherit | share | branch
-	WorkerRoles []string             `yaml:"worker_roles,omitempty" json:"workerRoles,omitempty"`
-	MaxRetries  int                  `yaml:"max_retries,omitempty" json:"maxRetries,omitempty"`
-	Guardrails  domain.PodGuardrails `yaml:"guardrails,omitempty" json:"guardrails,omitempty"`
+	Mode              string               `yaml:"mode,omitempty" json:"mode,omitempty"`                             // single | subagent | workflow | swarm | boost | teamwork
+	Workspace         string               `yaml:"workspace,omitempty" json:"workspace,omitempty"`                   // inherit | share | branch
+	TeamworkIntegrity string               `yaml:"teamwork_integrity,omitempty" json:"teamworkIntegrity,omitempty"` // development | demo | benchmark
+	WorkerRoles       []string             `yaml:"worker_roles,omitempty" json:"workerRoles,omitempty"`
+	MaxRetries        int                  `yaml:"max_retries,omitempty" json:"maxRetries,omitempty"`
+	Guardrails        domain.PodGuardrails `yaml:"guardrails,omitempty" json:"guardrails,omitempty"`
 }
 
 type ParallelTask struct {
@@ -116,7 +193,7 @@ func (c *SupervisorDecisionRouterConfig) EffectiveMinConfidence() float64 {
 
 type Stage struct {
 	ID        string   `yaml:"id" json:"id"`
-	Kind      string   `yaml:"kind" json:"kind"` // pod | command_gate | decision_gate | review_loop | supervisor | hitl_gate | loop_group
+	Kind      string   `yaml:"kind" json:"kind"` // pod | command_gate | decision_gate | review_loop | supervisor | hitl_gate | loop_group | watch
 	Title     string   `yaml:"title,omitempty" json:"title,omitempty"`
 	DependsOn []string `yaml:"depends_on,omitempty" json:"dependsOn,omitempty"`
 	When      string   `yaml:"when,omitempty" json:"when,omitempty"`
@@ -167,4 +244,7 @@ type Stage struct {
 	// hitl_gate
 	AutoVerifyDiffOnMention     bool     `yaml:"auto_verify_diff_on_mention,omitempty" json:"autoVerifyDiffOnMention,omitempty"`
 	RequiresExplicitApprovalFor []string `yaml:"requires_explicit_approval_for,omitempty" json:"requiresExplicitApprovalFor,omitempty"`
+
+	// watch (System 0 0-token polling)
+	Watch *WatchConfig `yaml:"watch,omitempty" json:"watch,omitempty"`
 }

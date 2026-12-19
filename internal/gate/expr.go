@@ -15,6 +15,7 @@ const (
 	tokEOF tokenKind = iota
 	tokLParen
 	tokRParen
+	tokComma
 	tokAnd
 	tokOr
 	tokNot
@@ -57,6 +58,9 @@ func tokenize(input string) ([]token, error) {
 			i++
 		case ')':
 			tokens = append(tokens, token{kind: tokRParen, lit: ")", pos: pos})
+			i++
+		case ',':
+			tokens = append(tokens, token{kind: tokComma, lit: ",", pos: pos})
 			i++
 		case '&':
 			if i+1 < n && input[i+1] == '&' {
@@ -174,7 +178,7 @@ func tokenize(input string) ([]token, error) {
 					i++
 				}
 				for i < n && input[i] == '.' {
-					if i+1 >= n || !isIdentStart(input[i+1]) {
+					if i+1 >= n || !isIdentPart(input[i+1]) {
 						return nil, fmt.Errorf("invalid ident at %d", i)
 					}
 					i++
@@ -245,6 +249,18 @@ func lookupPath(root any, parts []string) (any, bool) {
 				return nil, false
 			}
 			cur = v
+		case []any:
+			idx, err := strconv.Atoi(part)
+			if err != nil || idx < 0 || idx >= len(m) {
+				return nil, false
+			}
+			cur = m[idx]
+		case []string:
+			idx, err := strconv.Atoi(part)
+			if err != nil || idx < 0 || idx >= len(m) {
+				return nil, false
+			}
+			cur = m[idx]
 		default:
 			rv := reflect.ValueOf(cur)
 			if rv.Kind() == reflect.Pointer {
@@ -259,12 +275,122 @@ func lookupPath(root any, parts []string) (any, bool) {
 					return nil, false
 				}
 				cur = mv.Interface()
+			} else if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+				idx, err := strconv.Atoi(part)
+				if err != nil || idx < 0 || idx >= rv.Len() {
+					return nil, false
+				}
+				cur = rv.Index(idx).Interface()
 			} else {
 				return nil, false
 			}
 		}
 	}
 	return cur, true
+}
+
+type funcCallNode struct {
+	name string
+	args []exprNode
+}
+
+func (n funcCallNode) eval(env map[string]any) (any, error) {
+	vals := make([]any, len(n.args))
+	for i, arg := range n.args {
+		v, err := arg.eval(env)
+		if err != nil {
+			return nil, err
+		}
+		vals[i] = v
+	}
+	switch n.name {
+	case "len":
+		if len(vals) != 1 {
+			return nil, fmt.Errorf("len() expects 1 argument, got %d", len(vals))
+		}
+		return exprLen(vals[0])
+	case "exists":
+		if len(vals) != 1 {
+			return nil, fmt.Errorf("exists() expects 1 argument, got %d", len(vals))
+		}
+		return vals[0] != nil, nil
+	case "contains":
+		if len(vals) != 2 {
+			return nil, fmt.Errorf("contains() expects 2 arguments, got %d", len(vals))
+		}
+		return exprContains(vals[0], vals[1])
+	default:
+		return nil, fmt.Errorf("unknown function %q", n.name)
+	}
+}
+
+func exprLen(v any) (float64, error) {
+	if v == nil {
+		return 0, nil
+	}
+	switch x := v.(type) {
+	case string:
+		return float64(len(x)), nil
+	case []any:
+		return float64(len(x)), nil
+	case []string:
+		return float64(len(x)), nil
+	case map[string]any:
+		return float64(len(x)), nil
+	default:
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Slice, reflect.Array, reflect.Map, reflect.String:
+			return float64(rv.Len()), nil
+		default:
+			return 0, fmt.Errorf("len() unsupported on %T", v)
+		}
+	}
+}
+
+func exprContains(haystack, needle any) (bool, error) {
+	if haystack == nil {
+		return false, nil
+	}
+	switch h := haystack.(type) {
+	case string:
+		if needle == nil {
+			return false, nil
+		}
+		ns, ok := needle.(string)
+		if !ok {
+			ns = fmt.Sprint(needle)
+		}
+		return strings.Contains(h, ns), nil
+	case []any:
+		for _, el := range h {
+			eq, err := compareValues(tokEq, el, needle)
+			if err == nil && eq {
+				return true, nil
+			}
+		}
+		return false, nil
+	case []string:
+		ns := fmt.Sprint(needle)
+		for _, el := range h {
+			if el == ns {
+				return true, nil
+			}
+		}
+		return false, nil
+	default:
+		rv := reflect.ValueOf(haystack)
+		if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+			for i := 0; i < rv.Len(); i++ {
+				eq, err := compareValues(tokEq, rv.Index(i).Interface(), needle)
+				if err == nil && eq {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		return false, fmt.Errorf("contains() unsupported on %T", haystack)
+	}
 }
 
 type notNode struct{ inner exprNode }
@@ -545,6 +671,29 @@ func (p *exprParser) parsePrimary() (exprNode, error) {
 		return literalNode{val: nil}, nil
 	case tokIdent:
 		p.next()
+		if p.peek().kind == tokLParen {
+			p.next()
+			var args []exprNode
+			if p.peek().kind != tokRParen {
+				for {
+					arg, err := p.parseOr()
+					if err != nil {
+						return nil, err
+					}
+					args = append(args, arg)
+					if p.peek().kind == tokComma {
+						p.next()
+						continue
+					}
+					break
+				}
+			}
+			if p.peek().kind != tokRParen {
+				return nil, fmt.Errorf("expected ')' after function args at %d", p.peek().pos)
+			}
+			p.next()
+			return funcCallNode{name: tok.lit, args: args}, nil
+		}
 		return identNode{raw: tok.lit, parts: strings.Split(tok.lit, ".")}, nil
 	default:
 		return nil, fmt.Errorf("unexpected token %q at %d", tok.lit, tok.pos)
@@ -563,6 +712,9 @@ func EvaluateExpr(expr string, env map[string]any) (bool, error) {
 	ast, err := p.parseOr()
 	if err != nil {
 		return false, err
+	}
+	if p.peek().kind != tokEOF {
+		return false, fmt.Errorf("unexpected token %q at %d", p.peek().lit, p.peek().pos)
 	}
 	val, err := ast.eval(env)
 	if err != nil {

@@ -11,8 +11,9 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Bot, Cpu, GitBranch, Lock, PauseCircle, ShieldCheck, Terminal } from "lucide-react";
-import type { Playbook } from "../types";
+import { Bot, Cpu, GitBranch, Lock, PauseCircle, Radio, ShieldCheck, Terminal, Users, Zap } from "lucide-react";
+import type { Playbook, WatchCursor } from "../types";
+import { formatOrchestratorPair, isOrchestratorModel } from "../lib/orchestratorPresets";
 import {
   buildPlaybookFlowGraph,
   NODE_HEIGHT,
@@ -21,19 +22,28 @@ import {
   type PlaybookGraphNodeData,
 } from "../lib/playbookGraph";
 import { shortModelName } from "./IdentityBadges";
+import { WatchNode } from "./WatchNode";
 
-function stageKindIcon(kind?: string) {
+function stageKindIcon(kind?: string, podMode?: string) {
+  if (podMode === "boost") {
+    return <Zap className="w-3.5 h-3.5 text-[var(--status-watch)]" />;
+  }
+  if (podMode === "teamwork") {
+    return <Users className="w-3.5 h-3.5 text-[var(--accent-bright)]" />;
+  }
   switch (kind) {
     case "command_gate":
       return <Terminal className="w-3.5 h-3.5 text-[var(--fg-secondary)]" />;
     case "decision_gate":
       return <GitBranch className="w-3.5 h-3.5 text-[var(--status-running)]" />;
+    case "watch":
+      return <Radio className="w-3.5 h-3.5 text-[var(--status-watch)]" />;
     case "hitl_gate":
       return <PauseCircle className="w-3.5 h-3.5 text-[var(--status-warn)]" />;
     case "review_loop":
       return <ShieldCheck className="w-3.5 h-3.5 text-[var(--status-warn)]" />;
     case "supervisor":
-      return <Bot className="w-3.5 h-3.5 text-[var(--accent-hover)]" />;
+      return <Bot className="w-3.5 h-3.5 text-[var(--accent-bright)]" />;
     default:
       return <Cpu className="w-3.5 h-3.5 text-[var(--fg-secondary)]" />;
   }
@@ -49,9 +59,9 @@ const StageNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sel
   return (
     <div
       style={{ width: NODE_WIDTH, minHeight: NODE_HEIGHT }}
-      className={`wm-flow-node rounded-lg border bg-[var(--bg-surface)] px-3 py-2.5 flex flex-col justify-between ${
+      className={`wm-flow-node rounded-lg border bg-[var(--bg-surface)] px-3 py-2.5 flex flex-col justify-between shadow-[var(--shadow-card)] ${
         selected
-          ? "border-[var(--accent)] shadow-[0_0_0_1px_var(--accent)] bg-[var(--bg-elevated)]"
+          ? "border-[var(--accent-hover)] shadow-[0_0_0_1px_var(--accent-hover)] bg-[var(--bg-elevated)]"
           : "border-[var(--border-default)] hover:border-[var(--border-strong)]"
       }`}
     >
@@ -60,12 +70,12 @@ const StageNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sel
 
       <div>
         <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-[10px] font-mono tracking-wider text-[var(--fg-tertiary)] uppercase">
-            {stageKindIcon(data.kind)}
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-mono tracking-wider text-[var(--fg-muted)] uppercase">
+            {stageKindIcon(data.kind, data.podMode)}
             {kindShortLabel(data.kind, data.podMode)}
           </span>
           {data.workspace ? (
-            <span className="text-[10px] font-mono text-[var(--fg-tertiary)]">{data.workspace}</span>
+            <span className="text-[10px] font-mono text-[var(--fg-muted)]">{data.workspace}</span>
           ) : null}
         </div>
 
@@ -76,8 +86,14 @@ const StageNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sel
         <div className="mt-1 text-[11px] font-mono text-[var(--fg-secondary)] truncate">
           {data.roleId ? `@${data.roleId}` : data.stageId}
           {data.model ? ` · ${shortModelName(data.model)}` : ""}
-          {data.effort ? ` (${data.effort})` : ""}
+          {data.effort && !isOrchestratorModel(data.model) ? ` (${data.effort})` : ""}
         </div>
+
+        {data.orchestrator && (data.orchestrator.enabled || data.orchestrator.planner || data.orchestrator.executor) ? (
+          <div className="mt-0.5 text-[10.5px] font-mono text-[var(--model-orchestrator-fg)] truncate">
+            ↳ {formatOrchestratorPair(data.orchestrator)}
+          </div>
+        ) : null}
       </div>
 
       <div className="mt-2 pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1.5">
@@ -87,7 +103,7 @@ const StageNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sel
               key={b}
               className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border ${
                 b === "RO"
-                  ? "border-[var(--status-warn-border)] text-[var(--status-warn)] bg-[var(--status-warn-bg)]"
+                  ? "border-[var(--status-warn-border)] text-[var(--status-warn-fg)] bg-[var(--status-warn-bg)]"
                   : "border-[var(--border-subtle)] text-[var(--fg-secondary)] bg-[var(--bg-inset)]"
               }`}
             >
@@ -96,7 +112,7 @@ const StageNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sel
           ))}
         </div>
         {data.producesArtifact ? (
-          <span className="text-[9.5px] font-mono text-[var(--fg-tertiary)] truncate max-w-[90px]">
+          <span className="text-[9.5px] font-mono text-[var(--fg-muted)] truncate max-w-[90px]">
             → {data.producesArtifact}
           </span>
         ) : null}
@@ -109,9 +125,9 @@ const RoleNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sele
   return (
     <div
       style={{ width: NODE_WIDTH, minHeight: NODE_HEIGHT }}
-      className={`wm-flow-node rounded-lg border bg-[var(--bg-surface)] px-3 py-2.5 flex flex-col justify-between ${
+      className={`wm-flow-node rounded-lg border bg-[var(--bg-surface)] px-3 py-2.5 flex flex-col justify-between shadow-[var(--shadow-card)] ${
         selected
-          ? "border-[var(--accent)] shadow-[0_0_0_1px_var(--accent)] bg-[var(--bg-elevated)]"
+          ? "border-[var(--accent-hover)] shadow-[0_0_0_1px_var(--accent-hover)] bg-[var(--bg-elevated)]"
           : "border-[var(--border-default)] hover:border-[var(--border-strong)]"
       }`}
     >
@@ -120,11 +136,11 @@ const RoleNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sele
 
       <div>
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] font-mono text-[var(--fg-tertiary)] truncate">
+          <span className="text-[10px] font-mono text-[var(--fg-muted)] truncate">
             {data.archetype || "custom role"}
           </span>
           {data.readOnly ? (
-            <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-[var(--status-warn)]">
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-[var(--status-warn-fg)]">
               <Lock className="w-2.5 h-2.5" /> RO
             </span>
           ) : null}
@@ -134,8 +150,14 @@ const RoleNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sele
 
         <div className="mt-1 text-[11px] font-mono text-[var(--fg-secondary)] truncate">
           {data.mention || `@${data.roleId}`} · {shortModelName(data.model)}
-          {data.effort ? ` (${data.effort})` : ""}
+          {data.effort && !isOrchestratorModel(data.model) ? ` (${data.effort})` : ""}
         </div>
+
+        {data.orchestrator && (data.orchestrator.enabled || data.orchestrator.planner || data.orchestrator.executor) ? (
+          <div className="mt-0.5 text-[10.5px] font-mono text-[var(--model-orchestrator-fg)] truncate">
+            ↳ {formatOrchestratorPair(data.orchestrator)}
+          </div>
+        ) : null}
       </div>
 
       <div className="mt-2 pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1.5">
@@ -150,7 +172,7 @@ const RoleNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sele
           ))}
         </div>
         {(data.skillsCount ?? 0) > 0 ? (
-          <span className="text-[10px] font-mono text-[var(--fg-tertiary)]">{data.skillsCount} skills</span>
+          <span className="text-[10px] font-mono text-[var(--fg-muted)]">{data.skillsCount} skills</span>
         ) : null}
       </div>
     </div>
@@ -160,6 +182,7 @@ const RoleNode: React.FC<NodeProps<Node<PlaybookGraphNodeData>>> = ({ data, sele
 const nodeTypes = {
   stageNode: StageNode,
   roleNode: RoleNode,
+  watchNode: WatchNode,
 };
 
 export interface CanvasSelection {
@@ -173,8 +196,21 @@ export const PlaybookFlowCanvas: React.FC<{
   onModeChange: (mode: PlaybookGraphMode) => void;
   selection: CanvasSelection | null;
   onSelect: (sel: CanvasSelection | null) => void;
-}> = ({ playbook, mode, onModeChange, selection, onSelect }) => {
-  const graph = useMemo(() => buildPlaybookFlowGraph(playbook, mode), [playbook, mode]);
+  watchCursors?: WatchCursor[];
+  onTriggerWatch?: (stageId: string) => void;
+}> = ({ playbook, mode, onModeChange, selection, onSelect, watchCursors, onTriggerWatch }) => {
+  const liveWatchByStage = useMemo(() => {
+    const m = new Map<string, WatchCursor>();
+    for (const wc of watchCursors ?? []) {
+      m.set(wc.stageId, wc);
+    }
+    return m;
+  }, [watchCursors]);
+
+  const graph = useMemo(
+    () => buildPlaybookFlowGraph(playbook, mode, liveWatchByStage, onTriggerWatch),
+    [playbook, mode, liveWatchByStage, onTriggerWatch]
+  );
 
   const rfNodes = useMemo<Node<PlaybookGraphNodeData>[]>(
     () =>
@@ -206,14 +242,14 @@ export const PlaybookFlowCanvas: React.FC<{
   );
 
   return (
-    <div className="wm-flow-canvas relative flex-1 min-h-0 h-full">
+    <div className="wm-flow-canvas relative flex-1 min-w-0 min-h-[340px] h-full">
       <div className="absolute top-3 left-3 z-10 flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5 shadow-[var(--shadow-popover)]">
         <button
           type="button"
           onClick={() => onModeChange("workflow")}
-          className={`px-2.5 py-1 rounded text-[11.5px] font-medium cursor-pointer ${
+          className={`px-2.5 py-1.5 sm:py-1 rounded text-[11.5px] font-medium cursor-pointer ${
             mode === "workflow"
-              ? "bg-[var(--bg-surface-active)] text-[var(--fg-strong)]"
+              ? "bg-[var(--bg-elevated)] text-[var(--fg-strong)]"
               : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
           }`}
         >
@@ -222,9 +258,9 @@ export const PlaybookFlowCanvas: React.FC<{
         <button
           type="button"
           onClick={() => onModeChange("roles")}
-          className={`px-2.5 py-1 rounded text-[11.5px] font-medium cursor-pointer ${
+          className={`px-2.5 py-1.5 sm:py-1 rounded text-[11.5px] font-medium cursor-pointer ${
             mode === "roles"
-              ? "bg-[var(--bg-surface-active)] text-[var(--fg-strong)]"
+              ? "bg-[var(--bg-elevated)] text-[var(--fg-strong)]"
               : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
           }`}
         >
@@ -254,8 +290,8 @@ export const PlaybookFlowCanvas: React.FC<{
         <MiniMap
           pannable
           zoomable
-          nodeColor={() => "#1e2026"}
-          maskColor="rgba(11, 12, 14, 0.72)"
+          nodeColor={() => "#191a1b"}
+          maskColor="rgba(8, 9, 10, 0.74)"
         />
       </ReactFlow>
     </div>

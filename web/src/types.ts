@@ -12,9 +12,16 @@ export interface PodGuardrails {
   requireCleanGit?: boolean;
 }
 
+export interface RoleOrchestratorConfig {
+  enabled?: boolean;
+  planner?: string;
+  executor?: string;
+}
+
 export interface PodConfig {
-  mode?: "single" | "subagent" | "workflow" | "swarm" | string;
+  mode?: "single" | "subagent" | "workflow" | "swarm" | "boost" | "teamwork" | string;
   workspace?: "inherit" | "share" | "branch" | string;
+  teamworkIntegrity?: "development" | "demo" | "benchmark" | string;
   workerRoles?: string[];
   maxRetries?: number;
   guardrails?: PodGuardrails;
@@ -26,15 +33,39 @@ export interface PlaybookRole {
   mention: string;
   model?: string;
   effort?: string;
+  orchestrator?: RoleOrchestratorConfig;
   readOnly?: boolean;
   skills?: string[];
   canWriteArtifacts?: string[];
   soul?: string;
 }
 
+export interface WatchConfig {
+  command: string;
+  interval?: string;
+  timeout?: string;
+  commandTimeout?: string;
+  maxPolls?: number;
+  itemKeyPath?: string;
+  triggerWhen?: string;
+  mode?: "once" | "loop" | string;
+  onTimeout?: "suspend" | "fail" | "skip" | string;
+  onTrigger?: string;
+  filterPrompt?: string;
+  filterProvider?: string;
+}
+
+export interface HITLAutoAnswerConfig {
+  enabled?: boolean;
+  confidenceThreshold?: number;
+  maxAutoAnswersPerStage?: number;
+  extraEscalationTerms?: string[];
+  provider?: string;
+}
+
 export interface PlaybookStage {
   id: string;
-  kind: "pod" | "command_gate" | "decision_gate" | "review_loop" | "supervisor" | "hitl_gate" | "loop_group" | string;
+  kind: "pod" | "command_gate" | "decision_gate" | "review_loop" | "supervisor" | "hitl_gate" | "loop_group" | "watch" | string;
   title?: string;
   dependsOn?: string[];
   when?: string;
@@ -60,6 +91,7 @@ export interface PlaybookStage {
   maxParallelWorkers?: number;
   stages?: PlaybookStage[];
   requiresExplicitApprovalFor?: string[];
+  watch?: WatchConfig;
 }
 
 export interface Playbook {
@@ -78,6 +110,7 @@ export interface Playbook {
     enabled?: boolean;
     initialSeedMd?: string;
   };
+  hitl?: HITLAutoAnswerConfig;
   roles: Record<string, PlaybookRole>;
   stages: PlaybookStage[];
 }
@@ -164,6 +197,8 @@ export interface PodTicket {
   workspace: string;
   model?: string;
   effort?: string;
+  orchestrator?: RoleOrchestratorConfig;
+  teamworkIntegrity?: string;
   workerRoles?: string[];
   guardrails: PodGuardrails;
   agyConversationId?: string;
@@ -279,6 +314,40 @@ export interface SharedContextSnapshot {
   createdAt: string;
 }
 
+export interface WatchCursor {
+  runId: string;
+  stageId: string;
+  roomId: string;
+  pollCount: number;
+  maxPolls: number;
+  lastHash?: string;
+  lastExitCode: number;
+  seenKeys?: string[];
+  deltaArtifact?: string;
+  deltaCount: number;
+  nextPollAt: string;
+  expiresAt: string;
+  status: string;
+  updatedAt?: string;
+}
+
+export interface HITLResolution {
+  id: string;
+  runId: string;
+  roomId: string;
+  stageId: string;
+  checkpointId?: string;
+  question: string;
+  impactLevel?: string;
+  resolvedBy: string;
+  confidence: number;
+  evidenceQuote?: string;
+  riskReason?: string;
+  answer?: string;
+  overriddenByHuman: boolean;
+  createdAt: string;
+}
+
 export interface RoomDetail {
   room: Room;
   actors: Actor[];
@@ -288,6 +357,8 @@ export interface RoomDetail {
   podTickets: PodTicket[];
   guardrailReports: GuardrailReport[];
   hitlCheckpoints: HITLCheckpoint[];
+  hitlResolutions?: HITLResolution[];
+  watchCursors?: WatchCursor[];
   messages: RoomMessage[];
   artifacts: Artifact[];
   debateFindings: DebateFinding[];
@@ -385,6 +456,32 @@ export interface AgyModelInfo {
   id: string;
   label: string;
   tier?: string;
+  supportsPlanner?: boolean;
+  supportsExecutor?: boolean;
+}
+
+export interface AgyOrchestratorDefaults {
+  model?: string;
+  planner?: string;
+  executor?: string;
+}
+
+export interface ArchetypeSpec {
+  id: string;
+  description: string;
+  model?: string;
+  orchestrator?: RoleOrchestratorConfig;
+  mainAgent?: boolean;
+  subagent?: boolean;
+  commandExecutionPolicy?: string;
+  skills?: string[];
+  prompt?: string;
+}
+
+export interface SkillEntry {
+  name: string;
+  category: string;
+  relPath?: string;
 }
 
 export interface SettingStatus {

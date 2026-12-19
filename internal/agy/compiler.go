@@ -208,7 +208,7 @@ func RenderPodContractMarkdown(opts CompileOptions) string {
 		b.WriteString("\n## AO Governance MCP Tools (`ao`)\n")
 	}
 	b.WriteString("- Always pass `room_id: \"" + opts.Room.ID + "\"` and `run_id: \"" + opts.Ticket.RunID + "\"` when calling:\n")
-	b.WriteString("  - `ao_write_artifact` (persist deliverables), `ao_add_finding` (cross-model critiques), `ao_run_gate` (0-token checks), `ao_request_hitl` (human sign-off), `ao_poll_steer` (check live human steer notes).\n")
+	b.WriteString("  - `ao_write_artifact` (persist deliverables), `ao_add_finding` (cross-model critiques), `ao_run_gate` (0-token checks), `ao_ask_human` / `ao_request_hitl` (context-aware HITL with `impact_level: low|medium|high`), `ao_poll_steer` (check live human steer notes).\n")
 	b.WriteString("- **Anti-Fluff Rule:** Never emit synthetic `[ev:...]` tokens. Cite exact file paths, line numbers, git commits, and verified command outputs.\n")
 	return b.String()
 }
@@ -224,8 +224,13 @@ func RenderAgentMarkdown(roleID string, r playbook.Role) string {
 	b.WriteString(fmt.Sprintf("description: %s (%s)\n", desc, r.Mention))
 	b.WriteString("mainAgent: true\n")
 	b.WriteString("subagent: true\n")
-	if strings.TrimSpace(r.Model) != "" {
-		b.WriteString(fmt.Sprintf("model: %s\n", strings.TrimSpace(r.Model)))
+	if effModel := r.EffectiveModel(); effModel != "" {
+		b.WriteString(fmt.Sprintf("model: %s\n", effModel))
+	}
+	if r.Orchestrator != nil && r.Orchestrator.IsActive() {
+		p := firstNonEmptyStr(strings.TrimSpace(r.Orchestrator.Planner), "host-default")
+		ex := firstNonEmptyStr(strings.TrimSpace(r.Orchestrator.Executor), "host-default")
+		b.WriteString(fmt.Sprintf("# ao-orchestrator: planner=%s executor=%s\n", p, ex))
 	}
 	b.WriteString(fmt.Sprintf("commandExecutionPolicy: %s\n", guardrail.CommandExecutionPolicy(r.ReadOnly)))
 	if len(r.Skills) > 0 {
@@ -335,7 +340,13 @@ func RenderSwarmBriefMarkdown(opts CompileOptions, contractText string) string {
 		b.WriteString("## Allowed Workers & Model Pinning\n")
 		for _, wr := range opts.Ticket.WorkerRoles {
 			role := opts.Playbook.Roles[wr]
-			b.WriteString(fmt.Sprintf("- `%s` (`%s`): model `%s`", wr, role.Mention, firstNonEmptyStr(role.Model, "inherit")))
+			extra := ""
+			if role.UsesOrchestrator() && role.Orchestrator != nil && role.Orchestrator.IsActive() {
+				extra = fmt.Sprintf(" (planner=%s, executor=%s)",
+					firstNonEmptyStr(role.Orchestrator.Planner, "default"),
+					firstNonEmptyStr(role.Orchestrator.Executor, "default"))
+			}
+			b.WriteString(fmt.Sprintf("- `%s` (`%s`): model `%s`%s", wr, role.Mention, firstNonEmptyStr(role.EffectiveModel(), "inherit"), extra))
 			if len(role.Skills) > 0 {
 				b.WriteString(" | skills: " + strings.Join(role.Skills, ", "))
 			}
@@ -350,12 +361,31 @@ func RenderSwarmBriefMarkdown(opts CompileOptions, contractText string) string {
 
 func RenderEffectivePrompt(opts CompileOptions, compiled CompiledPod) string {
 	var b strings.Builder
+	switch opts.Ticket.Mode {
+	case domain.PodModeBoost:
+		b.WriteString("/boost ")
+		b.WriteString(firstNonEmptyStr(opts.Room.Title, opts.Ticket.StageID, "solve task"))
+		b.WriteString("\n\n")
+	case domain.PodModeTeamwork:
+		b.WriteString("/teamwork ")
+		b.WriteString(firstNonEmptyStr(opts.Room.Title, opts.Ticket.StageID, "deliver objective"))
+		b.WriteString("\n\n")
+	}
 	b.WriteString(strings.TrimSpace(compiled.PodContractText))
 	if role, ok := opts.Playbook.Roles[opts.Ticket.RoleID]; ok {
 		b.WriteString("\n\n---\n## Active Role Identity\n")
 		b.WriteString(fmt.Sprintf("- **Role:** %s (%s)\n", firstNonEmptyStr(role.Label, opts.Ticket.RoleID), role.Mention))
 		if role.Archetype != "" {
 			b.WriteString(fmt.Sprintf("- **Archetype:** `%s`\n", role.Archetype))
+		}
+		if role.UsesOrchestrator() {
+			p := "host-default"
+			ex := "host-default"
+			if role.Orchestrator != nil {
+				p = firstNonEmptyStr(strings.TrimSpace(role.Orchestrator.Planner), "host-default")
+				ex = firstNonEmptyStr(strings.TrimSpace(role.Orchestrator.Executor), "host-default")
+			}
+			b.WriteString(fmt.Sprintf("- **Dual-Model Orchestrator:** `%s` (Planner: `%s`, Executor: `%s`)\n", role.EffectiveModel(), p, ex))
 		}
 		if len(role.Skills) > 0 {
 			b.WriteString("- **Attached Skills (under `.agents/skills/` or host):** `" + strings.Join(role.Skills, "`, `") + "`\n")
@@ -381,6 +411,11 @@ func RenderEffectivePrompt(opts CompileOptions, compiled CompiledPod) string {
 		if len(opts.Ticket.WorkerRoles) > 0 {
 			b.WriteString(fmt.Sprintf("\n\n---\n## Subagent Pod Instructions (`mode: subagent`)\nDelegate focused tasks cleanly via `invoke_subagent` to compiled roles (%s), verify checks, and persist deliverables via `ao_write_artifact`.", strings.Join(opts.Ticket.WorkerRoles, ", ")))
 		}
+	case domain.PodModeBoost:
+		b.WriteString(fmt.Sprintf("\n\n---\n## Boost Deep Reasoning Pod Instructions (`mode: boost`)\nYou are running `/boost` inside `WorkDir=%q`. Keep all file writes inside `allowed_paths`, never touch `protected_paths`, let the iterative implementation/challenge/verification loop finish, and persist your deliverable artifact via `ao_write_artifact`.", opts.WorkDir))
+	case domain.PodModeTeamwork:
+		integrity := firstNonEmptyStr(opts.Ticket.TeamworkIntegrity, domain.TeamworkIntegrityDevelopment)
+		b.WriteString(fmt.Sprintf("\n\n---\n## Teamwork Autonomous Pod Instructions (`mode: teamwork`, `integrity_mode: %s`)\nCRITICAL CONSTRAINTS FOR HEADLESS `ao` EXECUTION:\n1. **Pin Project Directory:** Use the existing workspace `%s` directly; DO NOT create or switch to `~/teamwork_projects/...` so System 0 Scope Guard and Zero-Trust Verify run cleanly on `HEAD`.\n2. **Skip Interactive Phase 1 Q&A:** Do NOT ask scoping interview questions. Derive scope, requirements, acceptance criteria, and verification commands directly from Shared Context, `acceptance_contract`, and Assigned Task.\n3. **Integrity Mode:** Enforce `%s` verification rigor strictly inside `allowed_paths`/`protected_paths`.\n4. **Deliverable:** Persist your summary artifact via `ao_write_artifact` before exiting.", integrity, opts.WorkDir, integrity))
 	}
 	b.WriteString("\n\n---\n## Assigned Task\n")
 	b.WriteString(strings.TrimSpace(opts.Ticket.Prompt))
@@ -391,11 +426,11 @@ func RenderEffectivePrompt(opts CompileOptions, compiled CompiledPod) string {
 func mapModelToWorkflowTier(model string) string {
 	low := strings.ToLower(strings.TrimSpace(model))
 	switch {
-	case strings.Contains(low, "hydrogen-low"):
+	case strings.Contains(low, "helium-low") || strings.Contains(low, "hydrogen-low"):
 		return "flash_lite"
-	case strings.Contains(low, "hydrogen") || strings.Contains(low, "carbon"):
+	case strings.Contains(low, "hydrogen") || strings.Contains(low, "helium") || strings.Contains(low, "carbon"):
 		return "flash"
-	case low == "":
+	case low == "" || strings.Contains(low, "orchestrator"):
 		return "inherit"
 	default:
 		return "pro"

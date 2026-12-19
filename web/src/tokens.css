@@ -8,31 +8,37 @@
   color-scheme: dark;
 
   /* ==========================================================================
-     1. Quiet Graphite Dark Surfaces
+     1. Quiet Obsidian / Graphite Dark Surfaces (OpenDesign Linear System)
      ========================================================================== */
-  --bg-default: #0b0c0e;
+  --bg-default: #08090a;
   --bg-canvas: var(--bg-default);
-  --bg-surface: #111215;
-  --bg-elevated: #17191d;
-  --bg-surface-hover: #1a1c21;
-  --bg-surface-active: #1e2026;
-  --bg-inset: #08090b;
+  --bg-surface: #0f1011;
+  --bg-elevated: #191a1b;
+  --bg-surface-hover: #242529;
+  --bg-surface-active: #28282c;
+  --bg-inset: #0b0c0e;
+
+  --surface-t1: rgba(255, 255, 255, 0.02);
+  --surface-t2: rgba(255, 255, 255, 0.04);
+  --surface-t3: rgba(255, 255, 255, 0.06);
 
   /* ==========================================================================
      2. Whisper-Thin Hairlines & Shadows
      ========================================================================== */
-  --border-subtle: rgba(255, 255, 255, 0.06);
-  --border-default: rgba(255, 255, 255, 0.10);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --border-solid: #1e2026;
-  --border-solid-strong: #2c2f38;
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-default: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-solid: #23252a;
+  --border-solid-strong: #34343a;
 
+  --elev-inset: 0 0 12px 0 rgba(0, 0, 0, 0.28) inset;
+  --elev-raised: 0 2px 4px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--border-subtle);
   --shadow-border-subtle: 0 0 0 1px var(--border-subtle);
   --shadow-border: 0 0 0 1px var(--border-default);
   --shadow-border-strong: 0 0 0 1px var(--border-strong);
-  --shadow-card: 0 0 0 1px var(--border-subtle);
+  --shadow-card: var(--elev-raised);
   --shadow-popover:
-    0 16px 40px rgba(0, 0, 0, 0.56),
+    0 16px 40px rgba(0, 0, 0, 0.58),
     0 2px 8px rgba(0, 0, 0, 0.36),
     0 0 0 1px var(--border-default);
   --shadow-modal:
@@ -45,10 +51,10 @@
      ========================================================================== */
   --fg-strong: #f7f8f8;
   --fg-primary: #eceef1;
-  --fg-prose: #d8dce3;
-  --fg-secondary: #9499a4;
-  --fg-muted: #828794;
-  --fg-tertiary: #636875;
+  --fg-prose: #d0d6e0;
+  --fg-secondary: #8a8f98;
+  --fg-muted: #7c818b;
+  --fg-tertiary: #62666d;
 
   --text-primary: var(--fg-primary);
   --text-secondary: var(--fg-secondary);
@@ -80,9 +86,11 @@
   --border-soft: var(--border-subtle);
   --accent: #5e6ad2;
   --accent-hover: #7170ff;
-  --accent-active: #4b56ba;
+  --accent-bright: #828fff;
+  --accent-active: #4752c4;
   --accent-on: #ffffff;
   --accent-subtle: rgba(94, 106, 210, 0.14);
+  --accent-border: rgba(113, 112, 255, 0.34);
   --success: var(--status-pass);
   --warn: var(--status-warn);
   --danger: var(--status-fail);
@@ -127,6 +135,8 @@
   --model-claude-bg: rgba(217, 155, 60, 0.10);
   --model-gemini-fg: #b0b8ff;
   --model-gemini-bg: rgba(94, 106, 210, 0.13);
+  --model-orchestrator-fg: #7dd3fc;
+  --model-orchestrator-bg: rgba(56, 189, 248, 0.12);
   --model-deepseek-fg: #92bcff;
   --model-deepseek-bg: rgba(94, 155, 255, 0.11);
   --model-glm-fg: #85cea0;
@@ -198,17 +208,23 @@
   --status-running-bg: rgba(94, 155, 255, 0.10);
   --status-running-border: rgba(94, 155, 255, 0.24);
 
-  --status-pass: #4ca66b;
-  --status-pass-bg: rgba(76, 166, 107, 0.10);
-  --status-pass-border: rgba(76, 166, 107, 0.24);
+  --status-watch: #38bdf8;
+  --status-watch-bg: rgba(56, 189, 248, 0.10);
+  --status-watch-border: rgba(56, 189, 248, 0.28);
 
-  --status-warn: #d99b3c;
-  --status-warn-bg: rgba(217, 155, 60, 0.09);
-  --status-warn-border: rgba(217, 155, 60, 0.24);
+  --status-pass: #10b981;
+  --status-pass-bg: rgba(16, 185, 129, 0.11);
+  --status-pass-border: rgba(16, 185, 129, 0.26);
 
-  --status-fail: #df5a5d;
-  --status-fail-bg: rgba(223, 90, 93, 0.09);
-  --status-fail-border: rgba(223, 90, 93, 0.24);
+  --status-warn: #eab308;
+  --status-warn-fg: #facc15;
+  --status-warn-bg: rgba(234, 179, 8, 0.10);
+  --status-warn-border: rgba(234, 179, 8, 0.28);
+
+  --status-fail: #dc2626;
+  --status-fail-fg: #f87171;
+  --status-fail-bg: rgba(220, 38, 38, 0.10);
+  --status-fail-border: rgba(220, 38, 38, 0.28);
 
   --bar-track: #17191d;
   --bar-fill: #727885;
