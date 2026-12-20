@@ -7,14 +7,21 @@ description: Guides ao-builder through silent repo scanning, zero-jargon 1-quest
 
 Use this playbook-design flow whenever a user wants to set up `ao` for a project:
 
-## Phase 1: Silent Discovery
-Call before speaking:
-1. `ao_inspect_project` (`repo_path`) — detects language/stack, test/build commands, folder layout, existing `.agents/` and `.ao/playbook.yaml`.
-2. `ao_list_models` — sees live Antigravity models on host (`gemini-4-neon-*`, `gemini-helium-*`, `claude-sonnet-5-5-*`, `claude-opus-5-5-*`, `gemini-pro-orchestrator-*`, etc.).
-3. `ao_list_archetypes` and `ao_list_skills` — loads the 6 Pod Archetypes and 5 Core Governance Skills + host skills.
+## Phase 1: Silent Discovery (Single `ao_execute` Call)
+Call 1 `ao_execute(scope="read")` JS script before speaking:
+```js
+return {
+  project: ao.inspectProject("<repo_path>"),
+  models: ao.listModels(),
+  archetypes: ao.listArchetypes(),
+  skills: ao.listSkills("<repo_path>"),
+  playbooks: ao.listPlaybooks("<repo_path>")
+};
+```
+(Use `ao_search` with `query: "playbook_schema"` when drafting custom YAML.)
 
 ## Phase 2: One-Question-At-A-Time Interview (Plain Language)
-Ask only what `ao_inspect_project` could not infer automatically, max 4–6 crisp questions:
+Ask only what `ao.inspectProject` could not infer automatically, max 4–6 crisp questions:
 1. **Outcome & Delivery Rhythm**: Feature Factory TDD / Swarm Parallel Studio / Deep Boost Problem Solver (`/boost`) / Autonomous Teamwork Milestone (`/teamwork`) / PR Cross-Model Audit.
 2. **Writable vs Protected Areas**: Which directories agents may modify vs off-limits secrets/infra/docs (maps to Guardrail Layer 1: `allowed_paths` & `protected_paths`).
 3. **Objective Truth Checks (Zero-Trust Verify)**: Exact build/test/smoke commands `ao` System 0 must run independently on `HEAD`.
@@ -26,4 +33,4 @@ Ask only what `ao_inspect_project` could not infer automatically, max 4–6 cris
 Present **Option A (Lean)** and **Option B (Recommended Cross-Model Audited)** showing:
 - Compact Mermaid diagram (`flowchart LR`) marking `System 0 Verify`, `System 1 Router`, `Agy Pods` (`mode`, `workspace`), `Isolated Reviewer`, and `HITL Resume`.
 - Clean Markdown table: Role | Archetype | Pod Mode | Model / Planner→Executor | Writable Scope | Protected/RO.
-- Ask for final go-ahead before calling `ao_setup_project`.
+- Ask for final go-ahead before calling `ao_execute(scope="studio")` with `ao.setupProject(...)`.

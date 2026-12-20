@@ -20,6 +20,8 @@ func main() {
 		err = runSetup(args)
 	case "mcp":
 		err = runMCP(args)
+	case "exec":
+		err = runExec(args)
 	case "validate":
 		err = runValidate(args)
 	case "import-workmesh":
@@ -30,6 +32,8 @@ func main() {
 		err = runTrace(args)
 	case "analyze":
 		err = runAnalyze(args)
+	case "batch":
+		err = runBatch(args)
 	case "doctor":
 		err = runDoctor(args)
 	case "-h", "--help", "help":
@@ -52,6 +56,8 @@ Usage:
   ao serve [--port 3095] [--bind 127.0.0.1] [--tailscale]
   ao setup [--yes] [--dry-run] [--port 3095] [--transport http|stdio]
   ao mcp
+  ao exec [--scope read|pod|studio] [--room <id>] [--search] [<code> | --file <path> | --stdin]
+  ao batch --queue <path> --playbook <id> [--repo <path>] [--concurrency 2] [--dry-run] [--wait]
   ao validate <playbook.yaml> [...]
   ao import-workmesh <workmesh-playbook.yaml> [--out <ao-playbook.yaml>]
   ao run --playbook <id> --title <task> [--repo <path>] [--prompt <text>]

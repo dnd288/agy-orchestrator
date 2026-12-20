@@ -9,20 +9,71 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"agy-orchestrator/internal/domain"
 )
 
+// MergeConflictError indicates a git merge conflict that was cleanly aborted.
+type MergeConflictError struct {
+	Branch     string
+	BaseBranch string
+	Files      []string
+	Err        error
+}
+
+func (e *MergeConflictError) Error() string {
+	if len(e.Files) > 0 {
+		return fmt.Sprintf("merge conflict merging %s into %s (%s)", e.Branch, e.BaseBranch, strings.Join(e.Files, ", "))
+	}
+	return fmt.Sprintf("merge conflict merging %s into %s: %v", e.Branch, e.BaseBranch, e.Err)
+}
+
+func (e *MergeConflictError) Unwrap() error { return e.Err }
+
 // WorkspaceManager prepares isolated workdirs (git_worktree, project_dir, or scratch_ro) and merges branches.
 type WorkspaceManager struct {
-	dataDir string
+	dataDir   string
+	repoMu    sync.Mutex
+	repoLocks map[string]*sync.Mutex
 }
 
 func NewWorkspaceManager(dataDir string) *WorkspaceManager {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = "data"
 	}
-	return &WorkspaceManager{dataDir: dataDir}
+	return &WorkspaceManager{
+		dataDir:   dataDir,
+		repoLocks: map[string]*sync.Mutex{},
+	}
+}
+
+func (wm *WorkspaceManager) lockForRepo(repoPath string) *sync.Mutex {
+	key := strings.TrimSpace(repoPath)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	key = filepath.Clean(key)
+
+	wm.repoMu.Lock()
+	defer wm.repoMu.Unlock()
+	if wm.repoLocks == nil {
+		wm.repoLocks = map[string]*sync.Mutex{}
+	}
+	mu, ok := wm.repoLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		wm.repoLocks[key] = mu
+	}
+	return mu
+}
+
+// WithRepoLock serializes mutating git operations targeting the same repository.
+func (wm *WorkspaceManager) WithRepoLock(repoPath string, fn func() error) error {
+	mu := wm.lockForRepo(repoPath)
+	mu.Lock()
+	defer mu.Unlock()
+	return fn()
 }
 
 type PreparedWorkspace struct {
@@ -171,6 +222,11 @@ func (wm *WorkspaceManager) prepareGitWorktree(ctx context.Context, room domain.
 }
 
 func (wm *WorkspaceManager) MergeWorktree(ctx context.Context, repoPath, worktreePath, baseBranch, branchName string, isolated bool) (string, error) {
+	return wm.MergeAndFinalize(ctx, repoPath, worktreePath, baseBranch, branchName, isolated, nil)
+}
+
+// MergeAndFinalize merges branchName into baseBranch under per-repo mutex protection and optionally runs afterMerge (still holding the repo lock).
+func (wm *WorkspaceManager) MergeAndFinalize(ctx context.Context, repoPath, worktreePath, baseBranch, branchName string, isolated bool, afterMerge func(mergeSHA string) error) (string, error) {
 	if strings.TrimSpace(baseBranch) == "" {
 		baseBranch = "main"
 	}
@@ -198,20 +254,75 @@ func (wm *WorkspaceManager) MergeWorktree(ctx context.Context, repoPath, worktre
 	if strings.TrimSpace(repoPath) == "" || strings.TrimSpace(branchName) == "" {
 		return "", fmt.Errorf("repoPath and branchName are required for merge")
 	}
-	if isolated && strings.TrimSpace(worktreePath) != "" {
-		refSpec := fmt.Sprintf("+refs/heads/%s:refs/heads/%s", branchName, branchName)
-		if _, err := runGit(ctx, repoPath, "fetch", worktreePath, refSpec); err != nil {
-			return "", fmt.Errorf("fetch isolated branch %s: %w", branchName, err)
+
+	var finalSHA string
+	err := wm.WithRepoLock(repoPath, func() error {
+		if isolated && strings.TrimSpace(worktreePath) != "" {
+			refSpec := fmt.Sprintf("+refs/heads/%s:refs/heads/%s", branchName, branchName)
+			if _, err := runGit(ctx, repoPath, "fetch", worktreePath, refSpec); err != nil {
+				return fmt.Errorf("fetch isolated branch %s: %w", branchName, err)
+			}
 		}
+		_ = ensureGitIdentity(ctx, repoPath)
+		if _, err := runGit(ctx, repoPath, "checkout", baseBranch); err != nil {
+			return fmt.Errorf("checkout baseBranch %s: %w", baseBranch, err)
+		}
+		if _, merr := runGit(ctx, repoPath, "merge", "--no-ff", branchName, "-m", fmt.Sprintf("Merge branch '%s' into %s", branchName, baseBranch)); merr != nil {
+			confOut, _ := runGit(ctx, repoPath, "diff", "--name-only", "--diff-filter=U")
+			var conflictFiles []string
+			for _, ln := range strings.Split(confOut, "\n") {
+				if t := strings.TrimSpace(ln); t != "" {
+					conflictFiles = append(conflictFiles, t)
+				}
+			}
+			_, _ = runGit(ctx, repoPath, "merge", "--abort")
+			if len(conflictFiles) > 0 || strings.Contains(strings.ToLower(merr.Error()), "conflict") {
+				return &MergeConflictError{
+					Branch:     branchName,
+					BaseBranch: baseBranch,
+					Files:      conflictFiles,
+					Err:        merr,
+				}
+			}
+			return fmt.Errorf("merge %s into %s: %w", branchName, baseBranch, merr)
+		}
+		finalSHA = wm.GetHeadSHA(repoPath)
+		if afterMerge != nil {
+			if cerr := afterMerge(finalSHA); cerr != nil {
+				return cerr
+			}
+			finalSHA = wm.GetHeadSHA(repoPath)
+		}
+		return nil
+	})
+	return finalSHA, err
+}
+
+// RemoveWorktree cleanly removes a linked worktree or isolated clone without touching repoPath.
+func (wm *WorkspaceManager) RemoveWorktree(ctx context.Context, repoPath, worktreePath string, isolated bool) error {
+	wt := strings.TrimSpace(worktreePath)
+	if wt == "" {
+		return nil
 	}
-	_ = ensureGitIdentity(ctx, repoPath)
-	if _, err := runGit(ctx, repoPath, "checkout", baseBranch); err != nil {
-		return "", fmt.Errorf("checkout baseBranch %s: %w", baseBranch, err)
+	absWT, _ := filepath.Abs(wt)
+	absRepo, _ := filepath.Abs(strings.TrimSpace(repoPath))
+	if absRepo != "" && filepath.Clean(absWT) == filepath.Clean(absRepo) {
+		return fmt.Errorf("refusing to remove main repo path %s as worktree", absWT)
 	}
-	if _, err := runGit(ctx, repoPath, "merge", "--no-ff", branchName, "-m", fmt.Sprintf("Merge branch '%s' into %s", branchName, baseBranch)); err != nil {
-		return "", fmt.Errorf("merge %s into %s: %w", branchName, baseBranch, err)
+	if !isolated && absRepo != "" {
+		return wm.WithRepoLock(absRepo, func() error {
+			if _, err := runGit(ctx, absRepo, "worktree", "remove", "--force", absWT); err == nil {
+				_, _ = runGit(ctx, absRepo, "worktree", "prune")
+				return nil
+			}
+			if rerr := os.RemoveAll(absWT); rerr != nil {
+				return rerr
+			}
+			_, _ = runGit(ctx, absRepo, "worktree", "prune")
+			return nil
+		})
 	}
-	return wm.GetHeadSHA(repoPath), nil
+	return os.RemoveAll(absWT)
 }
 
 func (wm *WorkspaceManager) GetHeadSHA(dir string) string {

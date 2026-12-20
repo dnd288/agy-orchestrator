@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -389,5 +390,96 @@ func TestCompilePodBoostAndTeamworkPrompts(t *testing.T) {
 	}
 	if gotTier := mapModelToWorkflowTier("gemini-helium-low"); gotTier != "flash_lite" {
 		t.Fatalf("expected gemini-helium-low mapped to flash_lite, got %q", gotTier)
+	}
+}
+
+func TestWorkspaceManagerSerializedMergeConflictAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "T"},
+		{"config", "user.email", "t@local"},
+	} {
+		if _, err := runGit(ctx, repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "shared.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "commit", "-m", "init"); err != nil {
+		t.Fatal(err)
+	}
+
+	wm := NewWorkspaceManager(t.TempDir())
+	pw1, err := wm.Prepare(ctx, domain.Room{ID: "rm_w1", WorkspaceMode: domain.WorkspaceGitWorktree, RepoPath: repo, BaseBranch: "main"}, "att1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw2, err := wm.Prepare(ctx, domain.Room{ID: "rm_w2", WorkspaceMode: domain.WorkspaceGitWorktree, RepoPath: repo, BaseBranch: "main"}, "att2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw3, err := wm.Prepare(ctx, domain.Room{ID: "rm_w3", WorkspaceMode: domain.WorkspaceGitWorktree, RepoPath: repo, BaseBranch: "main"}, "att3", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Disjoint edits on w1 & w2 plus conflicting edit on w3
+	_ = os.WriteFile(filepath.Join(pw1.WorkDir, "a.txt"), []byte("from A\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pw1.WorkDir, "shared.txt"), []byte("modified by A\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pw2.WorkDir, "b.txt"), []byte("from B\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(pw3.WorkDir, "shared.txt"), []byte("conflicting edit from C\n"), 0o644)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	shas := make([]string, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		shas[0], errs[0] = wm.MergeWorktree(ctx, repo, pw1.WorkDir, "main", pw1.BranchName, pw1.IsolatedGitMeta)
+	}()
+	go func() {
+		defer wg.Done()
+		shas[1], errs[1] = wm.MergeWorktree(ctx, repo, pw2.WorkDir, "main", pw2.BranchName, pw2.IsolatedGitMeta)
+	}()
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil || shas[0] == "" || shas[1] == "" {
+		t.Fatalf("expected disjoint parallel merges to succeed serialized: errs=%v shas=%v", errs, shas)
+	}
+
+	// Clean up w1 & w2
+	if err := wm.RemoveWorktree(ctx, repo, pw1.WorkDir, pw1.IsolatedGitMeta); err != nil {
+		t.Fatalf("RemoveWorktree w1: %v", err)
+	}
+	if err := wm.RemoveWorktree(ctx, repo, pw2.WorkDir, pw2.IsolatedGitMeta); err != nil {
+		t.Fatalf("RemoveWorktree w2: %v", err)
+	}
+	if _, err := os.Stat(pw1.WorkDir); !os.IsNotExist(err) {
+		t.Fatalf("expected w1 removed")
+	}
+
+	// Merging w3 must return MergeConflictError referencing shared.txt AND leave main clean
+	_, cerr := wm.MergeWorktree(ctx, repo, pw3.WorkDir, "main", pw3.BranchName, pw3.IsolatedGitMeta)
+	var mce *MergeConflictError
+	if !errors.As(cerr, &mce) {
+		t.Fatalf("expected *MergeConflictError, got %T: %v", cerr, cerr)
+	}
+	foundShared := false
+	for _, f := range mce.Files {
+		if f == "shared.txt" {
+			foundShared = true
+		}
+	}
+	if !foundShared {
+		t.Fatalf("expected shared.txt in conflict files, got %v", mce.Files)
+	}
+	stOut, _ := runGit(ctx, repo, "status", "--porcelain")
+	if strings.TrimSpace(stOut) != "" {
+		t.Fatalf("expected clean main repo after aborted conflict merge, got:\n%s", stOut)
 	}
 }

@@ -1,0 +1,261 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"agy-orchestrator/internal/config"
+	"agy-orchestrator/internal/domain"
+	"agy-orchestrator/internal/playbook"
+	"agy-orchestrator/internal/store"
+	"agy-orchestrator/internal/telemetry"
+)
+
+func TestComputeBatchWavesAndOverlap(t *testing.T) {
+	items := []BatchItemSpec{
+		{Key: "A", Title: "A", DependsOn: []string{"DONE_0"}},
+		{Key: "B", Title: "B"},
+		{Key: "C", Title: "C", DependsOn: []string{"A", "B"}},
+		{Key: "D", Title: "D", DependsOn: []string{"C"}},
+	}
+	res, waves, err := ComputeBatchWaves(items, []string{"DONE_0"})
+	if err != nil {
+		t.Fatalf("ComputeBatchWaves: %v", err)
+	}
+	if waves != 3 {
+		t.Fatalf("expected 3 waves, got %d", waves)
+	}
+	waveMap := map[string]int{}
+	for _, it := range res {
+		waveMap[it.ItemKey] = it.WaveIndex
+	}
+	if waveMap["A"] != 1 || waveMap["B"] != 1 || waveMap["C"] != 2 || waveMap["D"] != 3 {
+		t.Fatalf("unexpected wave assignments: %+v", waveMap)
+	}
+
+	// Cycle detection
+	_, _, err = ComputeBatchWaves([]BatchItemSpec{
+		{Key: "X", DependsOn: []string{"Y"}},
+		{Key: "Y", DependsOn: []string{"X"}},
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("expected cycle error, got %v", err)
+	}
+
+	// Path overlap ignores shared files like tuning-queue.json & cultivation_rules.json
+	if hasPathOverlap([]string{"openspec/tuning-queue.json", "data/cultivation_rules.json", "src/TDAH.Domain/Alchemy/**"}, []string{"openspec/tuning-queue.json", "data/cultivation_rules.json", "src/TDAH.Domain/Forging/**"}) {
+		t.Fatalf("expected disjoint domain slices not to overlap")
+	}
+	if !hasPathOverlap([]string{"src/TDAH.Domain/Combat/**"}, []string{"src/TDAH.Domain/Combat/Engine.cs"}) {
+		t.Fatalf("expected parent dir glob and child file to overlap")
+	}
+}
+
+func TestBatchWaveExecutionAutoMergeQueueSyncAndCascadeSkip(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "openspec"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "T"},
+		{"config", "user.email", "t@local"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+
+	queuePath := filepath.Join(repo, "openspec", "tuning-queue.json")
+	queueJSON := `{
+  "version": 1,
+  "repo": "test/repo",
+  "items": [
+    {
+      "id": "TUNE-00",
+      "batch": "b1",
+      "change_id": "tune-00-base",
+      "title": "Already done",
+      "status": "done",
+      "depends_on": []
+    },
+    {
+      "id": "TUNE-01",
+      "batch": "b1",
+      "change_id": "tune-01-alpha",
+      "title": "Wave 1 Alpha",
+      "status": "pending",
+      "depends_on": ["TUNE-00"],
+      "expected_paths": ["alpha.txt"],
+      "vars": {"file": "alpha.txt", "content": "alpha_ok"}
+    },
+    {
+      "id": "TUNE-02",
+      "batch": "b1",
+      "change_id": "tune-02-beta",
+      "title": "Wave 1 Beta",
+      "status": "pending",
+      "depends_on": [],
+      "expected_paths": ["beta.txt"],
+      "vars": {"file": "beta.txt", "content": "beta_ok"}
+    },
+    {
+      "id": "TUNE-03",
+      "batch": "b1",
+      "change_id": "tune-03-gamma",
+      "title": "Wave 2 Gamma (depends on 01+02)",
+      "status": "pending",
+      "depends_on": ["TUNE-01", "TUNE-02"],
+      "expected_paths": ["gamma.txt"],
+      "vars": {"file": "gamma.txt", "content": "gamma_ok"}
+    },
+    {
+      "id": "TUNE-04",
+      "batch": "b1",
+      "change_id": "tune-04-fail",
+      "title": "Wave 1 Intentional Fail",
+      "status": "pending",
+      "depends_on": [],
+      "expected_paths": ["fail.txt"],
+      "vars": {"fail": "yes"}
+    },
+    {
+      "id": "TUNE-05",
+      "batch": "b1",
+      "change_id": "tune-05-blocked",
+      "title": "Wave 2 Blocked by 04",
+      "status": "pending",
+      "depends_on": ["TUNE-04"],
+      "expected_paths": ["blocked.txt"]
+    }
+  ]
+}
+`
+	if err := os.WriteFile(queuePath, []byte(queueJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-m", "init repo with queue"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+
+	// Playbook with a pure 0-token System 0 command_gate that writes {{vars.file}} or fails if vars.fail==yes,
+	// plus verifies Wave 2 sees alpha.txt & beta.txt merged onto main before Wave 2 starts.
+	pb := playbook.Playbook{
+		APIVersion:    "ao/v1",
+		ID:            "batch-gate-pb",
+		Name:          "Batch Gate PB",
+		WorkspaceMode: domain.WorkspaceGitWorktree,
+		Stages: []playbook.Stage{
+			{
+				ID:   "work",
+				Kind: "command_gate",
+				Cmd: `if [ "{{vars.fail}}" = "yes" ]; then echo FAIL_INTENTIONAL; exit 1; fi
+if [ "{{vars.item_key}}" = "TUNE-03" ]; then test -f alpha.txt && test -f beta.txt || exit 2; fi
+echo "{{vars.content}}" > "{{vars.file}}" && git add "{{vars.file}}" && git commit -m "feat: {{vars.item_key}}"`,
+				TimeoutSec: 30,
+			},
+		},
+	}
+
+	cfg := &config.Config{DataDir: tmp, PlaybooksDir: filepath.Join(tmp, "playbooks")}
+	tr := telemetry.NewTracer(telemetry.TracerOpts{Store: st, TracesDir: filepath.Join(tmp, "traces")})
+	eng := NewEngine(EngineOpts{Store: st, Config: cfg, Playbooks: map[string]playbook.Playbook{pb.ID: pb}, Tracer: tr})
+
+	detail, err := eng.StartBatch(ctx, BatchStartRequest{
+		PlaybookID:     pb.ID,
+		Title:          "Test Wave Run",
+		RepoPath:       repo,
+		QueueFile:      queuePath,
+		MaxConcurrency: 2,
+	})
+	if err != nil {
+		t.Fatalf("StartBatch: %v", err)
+	}
+	if detail.Batch.TotalWaves != 2 || detail.Batch.TotalItems != 5 {
+		t.Fatalf("expected 2 waves & 5 pending items, got waves=%d items=%d", detail.Batch.TotalWaves, detail.Batch.TotalItems)
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	var finalDetail domain.BatchDetail
+	for time.Now().Before(deadline) {
+		d, gerr := st.GetBatchDetail(ctx, detail.Batch.ID)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		finalDetail = d
+		if d.Batch.Status == domain.BatchCompleted || d.Batch.Status == domain.BatchPartialFailed || d.Batch.Status == domain.BatchFailed {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	if finalDetail.Batch.Status != domain.BatchPartialFailed {
+		t.Fatalf("expected PARTIAL_FAILED (3 ok, 1 fail, 1 skipped), got %s (%+v)", finalDetail.Batch.Status, finalDetail.Items)
+	}
+	byKey := map[string]domain.BatchItem{}
+	for _, it := range finalDetail.Items {
+		byKey[it.ItemKey] = it
+	}
+	for _, okKey := range []string{"TUNE-01", "TUNE-02", "TUNE-03"} {
+		it := byKey[okKey]
+		if it.Status != domain.BatchItemSucceeded || it.MergeSHA == "" || it.RoomID == "" {
+			t.Fatalf("expected %s SUCCEEDED with mergeSHA & roomID, got %+v", okKey, it)
+		}
+	}
+	if byKey["TUNE-04"].Status != domain.BatchItemFailed {
+		t.Fatalf("expected TUNE-04 FAILED, got %+v", byKey["TUNE-04"])
+	}
+	if byKey["TUNE-05"].Status != domain.BatchItemSkipped {
+		t.Fatalf("expected TUNE-05 SKIPPED, got %+v", byKey["TUNE-05"])
+	}
+
+	// Confirm merged files and queue statuses in main repo
+	for _, fname := range []string{"alpha.txt", "beta.txt", "gamma.txt"} {
+		if _, err := os.Stat(filepath.Join(repo, fname)); err != nil {
+			t.Fatalf("expected merged file %s in repo: %v", fname, err)
+		}
+	}
+	updatedQBytes, _ := os.ReadFile(queuePath)
+	var parsedQ struct {
+		Items []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Commit string `json:"completed_commit"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(updatedQBytes, &parsedQ); err != nil {
+		t.Fatal(err)
+	}
+	qStatus := map[string]string{}
+	qCommit := map[string]string{}
+	for _, qi := range parsedQ.Items {
+		qStatus[qi.ID] = qi.Status
+		qCommit[qi.ID] = qi.Commit
+	}
+	if qStatus["TUNE-01"] != "done" || qStatus["TUNE-02"] != "done" || qStatus["TUNE-03"] != "done" || qStatus["TUNE-04"] != "pending" {
+		t.Fatalf("unexpected synced queue statuses: %+v", qStatus)
+	}
+	if qCommit["TUNE-01"] == "" || qCommit["TUNE-03"] == "" {
+		t.Fatalf("expected completed_commit populated in queue, got %+v", qCommit)
+	}
+}

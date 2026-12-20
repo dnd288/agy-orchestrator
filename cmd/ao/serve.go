@@ -45,6 +45,7 @@ func runServe(args []string) error {
 	}
 	defer st.Close()
 	_, _ = st.MarkStaleRunsInterrupted(context.Background())
+	_, _ = st.MarkStaleBatchesInterrupted(context.Background())
 
 	var projectDirs []string
 	if wd, werr := os.Getwd(); werr == nil {

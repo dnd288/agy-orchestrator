@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"agy-orchestrator/internal/catalog"
 	"agy-orchestrator/internal/config"
 	"agy-orchestrator/internal/domain"
 	"agy-orchestrator/internal/playbook"
@@ -21,7 +22,7 @@ import (
 const (
 	ProtocolVersion = "2024-11-05"
 	serverName      = "agy-orchestrator"
-	serverVersion   = "1.0.0"
+	serverVersion   = "2.0.0"
 )
 
 type ServerOptions struct {
@@ -151,8 +152,7 @@ func (s *Server) HandleRequest(ctx context.Context, raw []byte) ([]byte, bool) {
 	case "ping":
 		return marshalResult(req.ID, map[string]any{})
 	case "tools/list":
-		all := append(s.governanceToolSpecs(), s.studioToolSpecs()...)
-		return marshalResult(req.ID, map[string]any{"tools": all})
+		return marshalResult(req.ID, map[string]any{"tools": s.codeModeToolSpecs()})
 	case "tools/call":
 		var params toolCallParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -199,11 +199,114 @@ func (s *Server) HandleRequest(ctx context.Context, raw []byte) ([]byte, bool) {
 	}
 }
 
-func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) toolCallResult {
-	if s.isGovernanceTool(name) {
-		return s.dispatchGovernanceTool(ctx, name, args)
+func (s *Server) codeModeToolSpecs() []toolSpec {
+	return []toolSpec{
+		{
+			Name:        "ao_search",
+			Description: "Discover ao.* synchronous JS SDK methods, signatures, usage recipes, and playbook schema for ao_execute (Hybrid Code Mode).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"category":        map[string]any{"type": "string", "enum": []string{"all", "read", "pod", "studio", "telemetry"}, "description": "Filter SDK methods by category (default: all)."},
+					"query":           map[string]any{"type": "string", "description": "Case-insensitive keyword filter (use 'playbook_schema' or 'schema' to include ao/v1 YAML schema)."},
+					"include_recipes": map[string]any{"type": "boolean", "description": "Include ready-to-run JS recipes (default: true)."},
+				},
+			},
+		},
+		{
+			Name:        "ao_execute",
+			Description: "Run synchronous ES6 JS inside ao's pure-Go goja sandbox with the ao.* SDK. Batch reads/filters/writes in 1 call; returns slim results (12 KB default cap, auto-spills larger outputs). Use ao_search first if you need signatures.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"code"},
+				"properties": map[string]any{
+					"code":             map[string]any{"type": "string", "description": "Synchronous ES6 JS body or expression (NO async/await; ao.* calls return plain JSON directly). Bind outputs with return or a bare expression."},
+					"scope":            map[string]any{"type": "string", "enum": []string{"read", "pod", "studio"}, "description": "Execution permission scope (default: read). Use pod for artifact/finding/message writes inside room_id; studio for project setup/room lifecycle."},
+					"room_id":          map[string]any{"type": "string", "description": "Optional War-Room ID bound to ao.ctx.roomId (and enforces room pinning in pod scope)."},
+					"run_id":           map[string]any{"type": "string", "description": "Optional Run ID bound to ao.ctx.runId for trace attribution and writes."},
+					"timeout_ms":       map[string]any{"type": "integer", "description": "Execution timeout in ms (default: 20000, range: 500..60000)."},
+					"max_output_bytes": map[string]any{"type": "integer", "description": "Inline output limit in bytes before spilling to ~/.ao/tmp (default: 12288, range: 1024..32768)."},
+				},
+			},
+		},
+		{
+			Name:        "ao_run_gate",
+			Description: "Execute a 0-token System 0 shell verification command or a Guarded Chain of steps inside a Room workspace.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"room_id"},
+				"properties": map[string]any{
+					"room_id":     map[string]any{"type": "string"},
+					"run_id":      map[string]any{"type": "string"},
+					"command":     map[string]any{"type": "string"},
+					"timeout_sec": map[string]any{"type": "integer"},
+					"steps": map[string]any{
+						"type":        "array",
+						"description": "Optional multi-step Guarded Chain evaluated deterministically at 0 tokens (stops on first guard failure unless continue_on_fail=true).",
+						"items": map[string]any{
+							"type":     "object",
+							"required": []string{"command"},
+							"properties": map[string]any{
+								"id":               map[string]any{"type": "string"},
+								"command":          map[string]any{"type": "string"},
+								"timeout_sec":      map[string]any{"type": "integer"},
+								"continue_on_fail": map[string]any{"type": "boolean"},
+								"guard": map[string]any{
+									"type": "object",
+									"properties": map[string]any{
+										"exit_code":           map[string]any{"type": "integer"},
+										"stdout_contains":     map[string]any{"type": "string"},
+										"stdout_not_contains": map[string]any{"type": "string"},
+										"stdout_equals":       map[string]any{"type": "string"},
+										"stderr_empty":        map[string]any{"type": "boolean"},
+										"json_equals":         map[string]any{"type": "object"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			Name:        "ao_hitl",
+			Description: "Request human clarification or approval through ao's 3-Tier Escalation Funnel (System 0 hard guardrails -> System 1 Parent Context auto-answer with evidence quote -> Hybrid <=45s wait & agy --resume).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"room_id", "question"},
+				"properties": map[string]any{
+					"room_id":             map[string]any{"type": "string"},
+					"run_id":              map[string]any{"type": "string"},
+					"stage_id":            map[string]any{"type": "string"},
+					"pod_ticket_id":       map[string]any{"type": "string"},
+					"conversation_id":     map[string]any{"type": "string"},
+					"title":               map[string]any{"type": "string", "description": "Optional short title (auto-derived from question if omitted)."},
+					"question":            map[string]any{"type": "string"},
+					"question_md":         map[string]any{"type": "string", "description": "Optional markdown alias for question."},
+					"context_files":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"impact_level":        map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "irreversible"}},
+					"options":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"wait_sec":            map[string]any{"type": "integer"},
+					"disable_auto_answer": map[string]any{"type": "boolean"},
+				},
+			},
+		},
 	}
-	return s.dispatchStudioTool(ctx, name, args)
+}
+
+func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) toolCallResult {
+	switch name {
+	case "ao_search":
+		return s.handleSearch(args)
+	case "ao_execute":
+		return s.handleExecute(ctx, args)
+	case "ao_run_gate":
+		return s.handleRunGate(ctx, args)
+	case "ao_hitl":
+		return s.handleHITL(ctx, args)
+	default:
+		return toolErr("unknown tool %q; available tools: ao_search, ao_execute, ao_run_gate, ao_hitl (use ao_search to discover ao.* SDK methods for ao_execute)", name)
+	}
 }
 
 func (s *Server) triggerReload() bool {
@@ -262,6 +365,8 @@ func intArg(args map[string]any, key string, def int) int {
 		return int(v)
 	case int:
 		return v
+	case int64:
+		return int(v)
 	default:
 		return def
 	}
@@ -279,6 +384,51 @@ func strSliceArg(args map[string]any, key string) []string {
 		}
 	}
 	return out
+}
+
+func (s *Server) listResources(_ context.Context) []resourceSpec {
+	return []resourceSpec{
+		{URI: "ao://schema/playbook", Name: "ao/v1 Playbook Schema", MimeType: "text/markdown"},
+		{URI: "ao://catalog/archetypes", Name: "Built-in Pod Archetypes", MimeType: "application/json"},
+		{URI: "ao://catalog/skills", Name: "Core & Meta Skills Catalog", MimeType: "application/json"},
+	}
+}
+
+func (s *Server) readResource(_ context.Context, uri string) ([]resourceContent, error) {
+	switch strings.TrimSpace(uri) {
+	case "ao://schema/playbook":
+		return []resourceContent{{URI: uri, MimeType: "text/markdown", Text: playbookSchemaMarkdown()}}, nil
+	case "ao://catalog/archetypes":
+		archs, _ := playbook.LoadArchetypes()
+		b, _ := json.MarshalIndent(archs, "", "  ")
+		return []resourceContent{{URI: uri, MimeType: "application/json", Text: string(b)}}, nil
+	case "ao://catalog/skills":
+		sk, _ := catalog.ListSkills()
+		b, _ := json.MarshalIndent(sk, "", "  ")
+		return []resourceContent{{URI: uri, MimeType: "application/json", Text: string(b)}}, nil
+	default:
+		return nil, fmt.Errorf("resource %q not found", uri)
+	}
+}
+
+func (s *Server) promptSpecs() []map[string]any {
+	return []map[string]any{
+		{"name": "ao-setup-project", "description": "Start ao-builder interview & setup workflow for a repository"},
+	}
+}
+
+func (s *Server) getPrompt(name string, args map[string]string) (map[string]any, error) {
+	if name == "ao-setup-project" {
+		repo := args["repo_path"]
+		return map[string]any{
+			"description": "Interview and configure controlled agy orchestration for " + firstNonEmpty(repo, "current project"),
+			"messages": []map[string]any{{
+				"role":    "user",
+				"content": map[string]any{"type": "text", "text": "Inspect " + firstNonEmpty(repo, ".") + " in 1 `ao_execute(scope=\"read\")` call (`ao.inspectProject`, `ao.listModels`, `ao.listArchetypes`, `ao.listSkills`, `ao.listPlaybooks`) and walk me through setting up `ao` playbooks, scoped agents, and 4-layer guardrails."},
+			}},
+		}, nil
+	}
+	return nil, fmt.Errorf("unknown prompt %q", name)
 }
 
 func playbookSchemaMarkdown() string {
@@ -348,6 +498,3 @@ stages:
       on_timeout: suspend       # suspend | fail | skip
 ` + "```")
 }
-
-// Keep unused imports guard satisfied cleanly
-var _ = playbook.Validate

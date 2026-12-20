@@ -262,4 +262,33 @@ func TestServerHealthPlaybooksSteerAndMCP(t *testing.T) {
 	if effPayload.PlaybookID != "controlled-feature-factory" || effPayload.RoomsAnalyzed < 1 {
 		t.Fatalf("unexpected playbook efficiency report: %+v", effPayload)
 	}
+
+	// 9. Batch Waves REST endpoints (dry-run + list)
+	batchReqBody, _ := json.Marshal(map[string]any{
+		"playbookId": "controlled-feature-factory",
+		"repoPath":   projDir,
+		"dryRun":     true,
+		"items": []map[string]any{
+			{"key": "T1", "title": "First"},
+			{"key": "T2", "title": "Second", "dependsOn": []string{"T1"}},
+		},
+	})
+	batResp, err := http.Post(ts.URL+"/api/batches", "application/json", bytes.NewReader(batchReqBody))
+	if err != nil || batResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/batches dry-run failed: err=%v resp=%+v", err, batResp)
+	}
+	var batDetail domain.BatchDetail
+	if err := json.NewDecoder(batResp.Body).Decode(&batDetail); err != nil {
+		_ = batResp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = batResp.Body.Close()
+	if batDetail.Batch.Status != "DRY_RUN" || len(batDetail.Waves) != 2 {
+		t.Fatalf("unexpected /api/batches dryRun response: %+v", batDetail)
+	}
+	listBatResp, err := http.Get(ts.URL + "/api/batches")
+	if err != nil || listBatResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/batches failed: err=%v resp=%+v", err, listBatResp)
+	}
+	_ = listBatResp.Body.Close()
 }

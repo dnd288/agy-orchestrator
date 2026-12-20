@@ -2,6 +2,8 @@ import type {
   AgyModelInfo,
   AgyOrchestratorDefaults,
   ArchetypeSpec,
+  BatchDetail,
+  BatchRun,
   DiffResult,
   Playbook,
   PlaybookEfficiencyReport,
@@ -53,6 +55,8 @@ export const api = {
     ),
   rooms: () => req<{ rooms: Room[] }>("/api/rooms"),
   getRoom: (id: string) => req<RoomDetail>(`/api/rooms/${encodeURIComponent(id)}`),
+  batches: () => req<{ batches: BatchRun[] }>("/api/batches"),
+  getBatch: (id: string) => req<BatchDetail>(`/api/batches/${encodeURIComponent(id)}`),
   diff: (roomId: string, artifact?: string) =>
     req<DiffResult>(
       `/api/rooms/${encodeURIComponent(roomId)}/diff${artifact ? `?artifact=${encodeURIComponent(artifact)}` : ""}`

@@ -42,6 +42,9 @@ type Engine struct {
 
 	runsMu        sync.Mutex
 	activeRuns    map[string]context.CancelFunc // runID -> cancel
+	batchMu       sync.Mutex
+	activeBatches map[string]context.CancelFunc // batchID -> cancel
+	batchSubs     map[string]chan struct{}       // batchID -> completion signal
 	steerMu       sync.Mutex
 	steers        map[string][]string // roomID -> pending steer notes
 	watchMu       sync.Mutex
@@ -62,6 +65,8 @@ func NewEngine(opts EngineOpts) *Engine {
 		registry:      reg,
 		podRunner:     runner,
 		activeRuns:    map[string]context.CancelFunc{},
+		activeBatches: map[string]context.CancelFunc{},
+		batchSubs:     map[string]chan struct{}{},
 		steers:        map[string][]string{},
 		watchTriggers: map[string]chan struct{}{},
 	}
@@ -128,7 +133,7 @@ func (e *Engine) Tracer() *telemetry.Tracer    { return e.tracer }
 func (e *Engine) WorkspaceMgr() *agy.WorkspaceManager { return e.workspaceMgr }
 
 // SteerRoom pushes live guidance both immediately into active `agy` stdin (if running)
-// AND into the durable steer queue returned by `ao_poll_steer`.
+// AND into the durable steer queue returned by `ao.pollSteer()`.
 func (e *Engine) SteerRoom(ctx context.Context, roomID, note string) (bool, error) {
 	clean := strings.TrimSpace(note)
 	if clean == "" {
@@ -337,6 +342,7 @@ func (e *Engine) StartRun(ctx context.Context, roomID, triggerKind, prompt strin
 			delete(e.activeRuns, run.ID)
 			e.runsMu.Unlock()
 			cancel()
+			e.notifyRunFinished()
 		}()
 		e.executeDAG(runCtx, rm, pb, run, prompt)
 	}()
@@ -375,6 +381,7 @@ func (e *Engine) ResumeRun(ctx context.Context, roomID, runID, note string) (dom
 			delete(e.activeRuns, run.ID)
 			e.runsMu.Unlock()
 			cancel()
+			e.notifyRunFinished()
 		}()
 		e.executeDAG(runCtx, rm, pb, run, note)
 	}()
@@ -396,6 +403,7 @@ func (e *Engine) CancelRun(ctx context.Context, roomID, runID string) error {
 		_ = e.store.UpdateRoomStatus(ctx, roomID, domain.RoomFailed)
 		e.postSystemMessage(ctx, roomID, runID, "", domain.MsgKindSystem, "Run Cancelled", "Execution cancelled by operator.")
 	}
+	e.notifyRunFinished()
 	return nil
 }
 
@@ -694,12 +702,26 @@ func (e *Engine) runStage(ctx context.Context, st *execState, stage playbook.Sta
 		return e.executeWatchStage(ctx, st, stage, stageExecID)
 
 	case "command_gate":
+		if rm.WorktreePath == "" && rm.WorkspaceMode == domain.WorkspaceGitWorktree {
+			prep, perr := e.workspaceMgr.Prepare(ctx, rm, domain.NewID("cg"), nil)
+			if perr != nil {
+				return domain.StageFailed, "", fmt.Errorf("prepare command_gate workspace: %w", perr)
+			}
+			if prep.WorktreePath != "" {
+				rm.WorktreePath = prep.WorktreePath
+				rm.BranchName = prep.BranchName
+				rm.IsolatedGitMeta = prep.IsolatedGitMeta
+				st.setRoom(rm)
+				_ = e.store.UpdateRoomWorktree(ctx, rm.ID, rm.BranchName, rm.WorktreePath, rm.IsolatedGitMeta)
+			}
+		}
 		cwd := firstNonEmpty(rm.WorktreePath, rm.RepoPath)
 		to := time.Duration(stage.TimeoutSec) * time.Second
 		if to <= 0 {
 			to = 120 * time.Second
 		}
-		cmdRes := gate.NewCommandGateRunner().Run(ctx, stage.Cmd, cwd, to, nil)
+		cmdText := RenderPromptTemplate(stage.Cmd, rm, st.artifactsSnapshot(), "", "")
+		cmdRes := gate.NewCommandGateRunner().Run(ctx, cmdText, cwd, to, nil)
 		gStatus := domain.SpanStatusOK
 		jump := stage.OnPass
 		if cmdRes.ExitCode != 0 {
@@ -712,9 +734,9 @@ func (e *Engine) runStage(ctx context.Context, st *execState, stage playbook.Sta
 			Status: gStatus, DurationMs: cmdRes.DurationMs,
 		}, nil)
 		e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindGateResult, "System 0 Gate",
-			fmt.Sprintf("Command `%s` exited `%d` (%dms).\n```\n%s\n```", stage.Cmd, cmdRes.ExitCode, cmdRes.DurationMs, cmdRes.StdoutTail))
+			fmt.Sprintf("Command `%s` exited `%d` (%dms).\n```\n%s\n```", cmdText, cmdRes.ExitCode, cmdRes.DurationMs, cmdRes.StdoutTail))
 		if cmdRes.ExitCode != 0 && stage.OnFail == "" {
-			return domain.StageFailed, "", fmt.Errorf("command_gate %q exited %d: %s", stage.Cmd, cmdRes.ExitCode, cmdRes.StderrTail)
+			return domain.StageFailed, "", fmt.Errorf("command_gate %q exited %d: %s", cmdText, cmdRes.ExitCode, cmdRes.StderrTail)
 		}
 		return domain.StageSucceeded, jump, nil
 
@@ -810,7 +832,7 @@ func (e *Engine) executeReviewLoop(ctx context.Context, st *execState, stage pla
 	for loop := 1; loop <= maxLoops; loop++ {
 		arts := st.artifactsSnapshot()
 		targetArt := arts[stage.TargetArtifact]
-		revPrompt := fmt.Sprintf("Audit artifact `%s` (v%d) in isolated read-only mode.\nReport blocking issues via `ao_add_finding` with severities `MUST_FIX` or `HALLUCINATION`, or respond cleanly that checks pass.\n\n## Artifact Under Review\n%s",
+		revPrompt := fmt.Sprintf("Audit artifact `%s` (v%d) in isolated read-only mode.\nReport blocking issues via `ao_execute(scope=\"pod\", ...)` calling `ao.addFinding(...)` with severities `MUST_FIX` or `HALLUCINATION`, or respond cleanly that checks pass.\n\n## Artifact Under Review\n%s",
 			stage.TargetArtifact, targetArt.Version, summarizeOutput(targetArt.ContentMD, "(no artifact text)"))
 
 		revStage := playbook.Stage{

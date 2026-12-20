@@ -114,6 +114,13 @@ func (s *Server) registerRoutes() {
 	m.HandleFunc("POST /api/rooms/{id}/decisions", s.handlePostDecision)
 	m.HandleFunc("POST /api/rooms/{id}/approve", s.handleApproveRoom)
 
+	// Batch Waves
+	m.HandleFunc("GET /api/batches", s.handleListBatches)
+	m.HandleFunc("POST /api/batches", s.handleStartBatch)
+	m.HandleFunc("GET /api/batches/{id}", s.handleGetBatch)
+	m.HandleFunc("POST /api/batches/{id}/cancel", s.handleCancelBatch)
+	m.HandleFunc("POST /api/batches/{id}/resume", s.handleResumeBatch)
+
 	// Debate, Diff, Export & Shared Context
 	m.HandleFunc("GET /api/rooms/{id}/diff", s.handleDiff)
 	m.HandleFunc("GET /api/rooms/{id}/artifacts/{key}/export", s.handleExportArtifact)

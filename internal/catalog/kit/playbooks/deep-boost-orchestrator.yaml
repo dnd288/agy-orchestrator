@@ -93,7 +93,7 @@ stages:
         timeout_sec: 1200
         max_turns: 10
     prompt: |
-      Solve "{{room.title}}" inside {{room.worktree_path}} per acceptance_contract. Iterate implementation, challenge edge cases, verify tests pass, and emit boost_dossier via ao_write_artifact.
+      Solve "{{room.title}}" inside {{room.worktree_path}} per acceptance_contract. Iterate implementation, challenge edge cases, verify tests pass, and emit boost_dossier via ao_execute(scope="pod") calling ao.writeArtifact({key: "boost_dossier", contentMd: ...}).
 
   - id: verify_gate
     kind: command_gate

@@ -36,6 +36,16 @@ func TestAnalyzeRunTraceCacheRateAndBypassCount(t *testing.T) {
 			SpanKind: domain.SpanKindSystem1HITLTriage,
 			Status:   domain.SpanStatusOK,
 		},
+		{
+			ID:       "sp_cm",
+			SpanKind: domain.SpanKindSystem0CodeMode,
+			Status:   domain.SpanStatusOK,
+			Attributes: map[string]any{
+				"scope":            "pod",
+				"hostCalls":        4,
+				"bypassedLlmCalls": 3,
+			},
+		},
 	}
 
 	an := AnalyzeRunTrace(run, "demo-pb", spans)
@@ -45,9 +55,12 @@ func TestAnalyzeRunTraceCacheRateAndBypassCount(t *testing.T) {
 	if an.KPIs.CacheHitRate != 0.75 {
 		t.Fatalf("expected cacheHitRate=0.75 (600k / (200k+600k)), got %.4f", an.KPIs.CacheHitRate)
 	}
-	// 1 + 3 (guarded chain) + 1 (guardrail) + 1 (system1 triage) = 6
-	if an.KPIs.BypassedLLMCalls != 6 {
-		t.Fatalf("expected bypassedLlmCalls=6, got %d", an.KPIs.BypassedLLMCalls)
+	// 1 + 3 (guarded chain) + 1 (guardrail) + 1 (system1 triage) + 3 (codemode) = 9
+	if an.KPIs.BypassedLLMCalls != 9 {
+		t.Fatalf("expected bypassedLlmCalls=9, got %d", an.KPIs.BypassedLLMCalls)
+	}
+	if an.KPIs.ToolCallsCount != 1 {
+		t.Fatalf("expected toolCallsCount=1, got %d", an.KPIs.ToolCallsCount)
 	}
 }
 
@@ -61,6 +74,7 @@ func TestAnalyzePlaybookEfficiencyCrossRunAndHints(t *testing.T) {
 				{ID: "p1", SpanKind: domain.SpanKindPod, RoleID: "builder", ModelName: "neon", Status: domain.SpanStatusOK, InputTokens: 60000, CachedInputTokens: 10000, OutputTokens: 10000, DurationMs: 5000},
 				{ID: "p2", SpanKind: domain.SpanKindPod, RoleID: "verifier", ModelName: "sonnet", Status: domain.SpanStatusOK, InputTokens: 10000, CachedInputTokens: 5000, OutputTokens: 5000, DurationMs: 4500},
 				{ID: "g1", SpanKind: domain.SpanKindSystem0Gate, Status: domain.SpanStatusOK, Attributes: map[string]any{"bypassedLlmCalls": 2}},
+				{ID: "cm1", SpanKind: domain.SpanKindSystem0CodeMode, Status: domain.SpanStatusOK, Attributes: map[string]any{"hostCalls": 3, "bypassedLlmCalls": 2}},
 			},
 			WatchCursors: []domain.WatchCursor{{StageID: "wait_ci", PollCount: 5}},
 		},
@@ -99,9 +113,9 @@ func TestAnalyzePlaybookEfficiencyCrossRunAndHints(t *testing.T) {
 	if rep.TotalGuardrailBlocks != 2 {
 		t.Fatalf("expected totalGuardrailBlocks=2, got %d", rep.TotalGuardrailBlocks)
 	}
-	// g1 bypassed 1+2=3 + 4 extra watch polls = 7
-	if rep.TotalBypassedLLMCalls != 7 {
-		t.Fatalf("expected totalBypassedLlmCalls=7, got %d", rep.TotalBypassedLLMCalls)
+	// g1 bypassed 1+2=3 + 4 extra watch polls + 2 codemode = 9
+	if rep.TotalBypassedLLMCalls != 9 {
+		t.Fatalf("expected totalBypassedLlmCalls=9, got %d", rep.TotalBypassedLLMCalls)
 	}
 	if len(rep.ByRole) != 2 || rep.ByRole[0].RoleID != "builder" {
 		t.Fatalf("expected builder dominant role first, got %+v", rep.ByRole)

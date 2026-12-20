@@ -595,3 +595,52 @@ export interface SettingsPayload {
   system2Backend: string;
   secrets: SettingStatus[];
 }
+
+export interface BatchRun {
+  id: string;
+  parentRoomId?: string;
+  playbookId: string;
+  title: string;
+  repoPath: string;
+  baseBranch: string;
+  workspaceMode: string;
+  queueFilePath?: string;
+  maxConcurrency: number;
+  autoMerge: boolean;
+  avoidPathOverlap: boolean;
+  onMergeConflict: string;
+  status: string;
+  currentWave: number;
+  totalWaves: number;
+  totalItems: number;
+  preSatisfied?: string[];
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface BatchItem {
+  id: string;
+  batchId: string;
+  itemKey: string;
+  title: string;
+  playbookId?: string;
+  waveIndex: number;
+  batchOrder: number;
+  dependsOn?: string[];
+  expectedPaths?: string[];
+  roomId?: string;
+  runId?: string;
+  status: string;
+  mergeSha?: string;
+  conflictFiles?: string[];
+  errorMessage?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface BatchDetail {
+  batch: BatchRun;
+  items: BatchItem[];
+  waves: BatchItem[][];
+}

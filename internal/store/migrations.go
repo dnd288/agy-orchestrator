@@ -371,6 +371,57 @@ CREATE INDEX IF NOT EXISTS idx_shared_context_room ON room_shared_contexts(room_
 CREATE INDEX IF NOT EXISTS idx_trace_spans_run ON trace_spans(run_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_trace_spans_room ON trace_spans(room_id, started_at);
 
+-- 19. System 0 Batch Wave Orchestration
+CREATE TABLE IF NOT EXISTS batch_runs (
+  id                 TEXT PRIMARY KEY,
+  parent_room_id     TEXT,
+  playbook_id        TEXT NOT NULL,
+  title              TEXT NOT NULL,
+  repo_path          TEXT NOT NULL,
+  base_branch        TEXT NOT NULL DEFAULT 'main',
+  workspace_mode     TEXT NOT NULL DEFAULT 'git_worktree',
+  queue_file_path    TEXT,
+  max_concurrency    INTEGER NOT NULL DEFAULT 2,
+  auto_merge         INTEGER NOT NULL DEFAULT 1,
+  avoid_path_overlap INTEGER NOT NULL DEFAULT 1,
+  on_merge_conflict  TEXT NOT NULL DEFAULT 'pause_item',
+  status             TEXT NOT NULL,
+  current_wave       INTEGER NOT NULL DEFAULT 0,
+  total_waves        INTEGER NOT NULL DEFAULT 0,
+  total_items        INTEGER NOT NULL DEFAULT 0,
+  pre_satisfied_json TEXT NOT NULL DEFAULT '[]',
+  metadata_json      TEXT NOT NULL DEFAULT '{}',
+  started_at         TEXT NOT NULL,
+  finished_at        TEXT
+);
+
+CREATE TABLE IF NOT EXISTS batch_items (
+  id              TEXT PRIMARY KEY,
+  batch_id        TEXT NOT NULL REFERENCES batch_runs(id) ON DELETE CASCADE,
+  item_key        TEXT NOT NULL,
+  title           TEXT NOT NULL,
+  playbook_id     TEXT,
+  wave_index      INTEGER NOT NULL,
+  batch_order     INTEGER NOT NULL,
+  depends_on_json TEXT NOT NULL DEFAULT '[]',
+  expected_json   TEXT NOT NULL DEFAULT '[]',
+  prompt          TEXT,
+  vars_json       TEXT NOT NULL DEFAULT '{}',
+  room_id         TEXT,
+  run_id          TEXT,
+  status          TEXT NOT NULL,
+  merge_sha       TEXT,
+  conflict_json   TEXT NOT NULL DEFAULT '[]',
+  error_message   TEXT,
+  created_at      TEXT NOT NULL,
+  started_at      TEXT,
+  finished_at     TEXT,
+  UNIQUE(batch_id, item_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_batch_runs_status ON batch_runs(status, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_batch_items_batch ON batch_items(batch_id, wave_index, batch_order);
+
 DROP VIEW IF EXISTS v_model_friction_roi;
 CREATE VIEW v_model_friction_roi AS
 WITH room_pair_findings AS (

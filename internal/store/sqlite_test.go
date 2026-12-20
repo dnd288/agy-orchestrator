@@ -259,3 +259,59 @@ func TestStoreLegacyPodTicketsColumnMigration(t *testing.T) {
 		t.Fatalf("unexpected migrated PodTicket: %+v (%v)", list, err)
 	}
 }
+
+func TestStoreBatchRunsAndWaves(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+
+	b := domain.BatchRun{
+		PlaybookID:       "tdah-openspec-tuning",
+		Title:            "Batch Wave Test",
+		RepoPath:         "/tmp/repo",
+		BaseBranch:       "main",
+		WorkspaceMode:    domain.WorkspaceGitWorktree,
+		MaxConcurrency:   2,
+		AutoMerge:        true,
+		AvoidPathOverlap: true,
+		OnMergeConflict:  "pause_item",
+		Status:           domain.BatchRunning,
+		CurrentWave:      1,
+		TotalWaves:       2,
+		TotalItems:       3,
+		PreSatisfied:     []string{"TUNE-01"},
+	}
+	items := []domain.BatchItem{
+		{ItemKey: "TUNE-02", Title: "Tune 2", WaveIndex: 1, BatchOrder: 0, DependsOn: []string{"TUNE-01"}, ExpectedPaths: []string{"src/a/**"}, Status: domain.BatchItemPending},
+		{ItemKey: "TUNE-03", Title: "Tune 3", WaveIndex: 1, BatchOrder: 1, ExpectedPaths: []string{"src/b/**"}, Status: domain.BatchItemPending},
+		{ItemKey: "TUNE-04", Title: "Tune 4", WaveIndex: 2, BatchOrder: 2, DependsOn: []string{"TUNE-02", "TUNE-03"}, Status: domain.BatchItemPending},
+	}
+	if err := s.CreateBatchRun(ctx, &b, items); err != nil {
+		t.Fatalf("CreateBatchRun: %v", err)
+	}
+	detail, err := s.GetBatchDetail(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("GetBatchDetail: %v", err)
+	}
+	if len(detail.Items) != 3 || len(detail.Waves) != 2 || len(detail.Waves[0]) != 2 || len(detail.Waves[1]) != 1 {
+		t.Fatalf("unexpected BatchDetail waves: items=%d waves=%+v", len(detail.Items), detail.Waves)
+	}
+
+	item0 := detail.Items[0]
+	item0.Status = domain.BatchItemSucceeded
+	item0.RoomID = "rm_child_1"
+	item0.MergeSHA = "abc1234"
+	if err := s.UpdateBatchItem(ctx, &item0); err != nil {
+		t.Fatalf("UpdateBatchItem: %v", err)
+	}
+	if err := s.UpdateBatchRunStatus(ctx, b.ID, domain.BatchCompleted, 2, true); err != nil {
+		t.Fatalf("UpdateBatchRunStatus: %v", err)
+	}
+	list, err := s.ListBatchRuns(ctx, "", 10)
+	if err != nil || len(list) != 1 || list[0].Status != domain.BatchCompleted {
+		t.Fatalf("unexpected ListBatchRuns: %+v err=%v", list, err)
+	}
+}

@@ -120,7 +120,7 @@ stages:
       post_step_route: true
       pre_hitl_audit: true
     prompt: |
-      Coordinate @backend_builder and @frontend_builder in disjoint workspaces using swarm_brief and ao_run_gate checks. Verify all tests pass before synthesizing release_dossier.
+      Coordinate @backend_builder and @frontend_builder in disjoint workspaces using swarm_brief (`ao exec --scope pod` for workers) and ao_run_gate checks. Verify all tests pass before synthesizing release_dossier via ao_execute(scope="pod") calling ao.writeArtifact(...).
 
   - id: route_quality
     kind: decision_gate

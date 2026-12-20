@@ -149,6 +149,7 @@ const (
 	SpanKindLeadTool          = "lead_tool"
 	SpanKindAttempt           = "attempt"
 	SpanKindSystem0Gate       = "system0_gate"
+	SpanKindSystem0CodeMode   = "system0_codemode"
 	SpanKindSystem0Watch      = "system0_watch"
 	SpanKindSystem1Router     = "system1_router"
 	SpanKindSystem1HITLTriage = "system1_hitl_triage"
@@ -774,4 +775,83 @@ type PlaybookEfficiencyReport struct {
 	ByRole                 []PlaybookRoleEfficiency   `json:"byRole"`
 	RecentRuns             []PlaybookRunSummary       `json:"recentRuns"`
 	Recommendations        []PlaybookOptimizationHint `json:"recommendations"`
+}
+
+// Batch Wave statuses & item statuses
+const (
+	BatchPending       = "PENDING"
+	BatchRunning       = "RUNNING"
+	BatchCompleted     = "COMPLETED"
+	BatchPartialFailed = "PARTIAL_FAILED"
+	BatchFailed        = "FAILED"
+	BatchCancelled     = "CANCELLED"
+	BatchInterrupted   = "INTERRUPTED"
+
+	BatchItemPending       = "PENDING"
+	BatchItemRunning       = "RUNNING"
+	BatchItemMerging       = "MERGING"
+	BatchItemSucceeded     = "SUCCEEDED"
+	BatchItemMergeConflict = "MERGE_CONFLICT"
+	BatchItemFailed        = "FAILED"
+	BatchItemSkipped       = "SKIPPED"
+	BatchItemCancelled     = "CANCELLED"
+	BatchItemInterrupted   = "INTERRUPTED"
+)
+
+type BatchRun struct {
+	ID               string         `json:"id"`
+	ParentRoomID     string         `json:"parentRoomId,omitempty"`
+	PlaybookID       string         `json:"playbookId"`
+	Title            string         `json:"title"`
+	RepoPath         string         `json:"repoPath"`
+	BaseBranch       string         `json:"baseBranch"`
+	WorkspaceMode    string         `json:"workspaceMode"`
+	QueueFilePath    string         `json:"queueFilePath,omitempty"`
+	MaxConcurrency   int            `json:"maxConcurrency"`
+	AutoMerge        bool           `json:"autoMerge"`
+	AvoidPathOverlap bool           `json:"avoidPathOverlap"`
+	OnMergeConflict  string         `json:"onMergeConflict"` // pause_item | skip_merge
+	Status           string         `json:"status"`
+	CurrentWave      int            `json:"currentWave"`
+	TotalWaves       int            `json:"totalWaves"`
+	TotalItems       int            `json:"totalItems"`
+	PreSatisfiedJSON string         `json:"-"`
+	PreSatisfied     []string       `json:"preSatisfied,omitempty"`
+	MetadataJSON     string         `json:"-"`
+	Metadata         map[string]any `json:"metadata,omitempty"`
+	StartedAt        string         `json:"startedAt"`
+	FinishedAt       string         `json:"finishedAt,omitempty"`
+}
+
+type BatchItem struct {
+	ID            string            `json:"id"`
+	BatchID       string            `json:"batchId"`
+	ItemKey       string            `json:"itemKey"`
+	Title         string            `json:"title"`
+	PlaybookID    string            `json:"playbookId,omitempty"`
+	WaveIndex     int               `json:"waveIndex"`
+	BatchOrder    int               `json:"batchOrder"`
+	DependsOnJSON string            `json:"-"`
+	DependsOn     []string          `json:"dependsOn,omitempty"`
+	ExpectedJSON  string            `json:"-"`
+	ExpectedPaths []string          `json:"expectedPaths,omitempty"`
+	Prompt        string            `json:"prompt,omitempty"`
+	VarsJSON      string            `json:"-"`
+	Vars          map[string]string `json:"vars,omitempty"`
+	RoomID        string            `json:"roomId,omitempty"`
+	RunID         string            `json:"runId,omitempty"`
+	Status        string            `json:"status"`
+	MergeSHA      string            `json:"mergeSha,omitempty"`
+	ConflictJSON  string            `json:"-"`
+	ConflictFiles []string          `json:"conflictFiles,omitempty"`
+	ErrorMessage  string            `json:"errorMessage,omitempty"`
+	CreatedAt     string            `json:"createdAt"`
+	StartedAt     string            `json:"startedAt,omitempty"`
+	FinishedAt    string            `json:"finishedAt,omitempty"`
+}
+
+type BatchDetail struct {
+	Batch BatchRun      `json:"batch"`
+	Items []BatchItem   `json:"items"`
+	Waves [][]BatchItem `json:"waves"`
 }

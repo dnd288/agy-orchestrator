@@ -13,7 +13,7 @@ Execute this protocol in the **Final Verifier Pod** right before the human `hitl
    - If the project exposes an HTTP server / CLI / web UI, run a **brief live smoke test** (boot cleanly in subshell with `trap cleanup EXIT`, hit live health/API routes, verify response).
 
 2. **Dual Executive View Report**:
-   - Produce a concise Markdown summary artifact via `ao_write_artifact` (`final_delivery_report`) covering:
+   - Produce a concise Markdown summary artifact via `ao_execute(scope="pod", ...)` calling `ao.writeArtifact({key: "final_delivery_report", contentMd: ...})` covering:
      - Verdict (`PASS` / `FAIL`) & Acceptance Criteria checklist (`AC-01..AC-0N`)
      - Exact file paths changed (`git diff --stat`)
      - Fresh test & live smoke test results

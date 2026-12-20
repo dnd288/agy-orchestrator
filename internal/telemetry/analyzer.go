@@ -74,6 +74,12 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 			kpis.System0GateCount++
 			kpis.BypassedLLMCalls += 1 + attrInt(sp.Attributes, "bypassedLlmCalls")
 			sys01SpanIDs = append(sys01SpanIDs, sp.ID)
+		case domain.SpanKindSystem0CodeMode:
+			kpis.ToolCallsCount++
+			if b := attrInt(sp.Attributes, "bypassedLlmCalls"); b > 0 {
+				kpis.BypassedLLMCalls += b
+				sys01SpanIDs = append(sys01SpanIDs, sp.ID)
+			}
 		case domain.SpanKindSystem0Watch:
 			kpis.System0GateCount++
 			kpis.BypassedLLMCalls++

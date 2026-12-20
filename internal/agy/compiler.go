@@ -208,7 +208,8 @@ func RenderPodContractMarkdown(opts CompileOptions) string {
 		b.WriteString("\n## AO Governance MCP Tools (`ao`)\n")
 	}
 	b.WriteString("- Always pass `room_id: \"" + opts.Room.ID + "\"` and `run_id: \"" + opts.Ticket.RunID + "\"` when calling:\n")
-	b.WriteString("  - `ao_write_artifact` (persist deliverables), `ao_add_finding` (cross-model critiques), `ao_run_gate` (0-token checks), `ao_ask_human` / `ao_request_hitl` (context-aware HITL with `impact_level: low|medium|high`), `ao_poll_steer` (check live human steer notes).\n")
+	b.WriteString("  - `ao_execute(scope=\"pod\", room_id=..., run_id=..., code=...)` (synchronous JS sandbox, NO `async`/`await`): `ao.writeArtifact({key, contentMd, format})`, `ao.addFinding({artifactKey, severity, title, critiqueMd})`, `ao.resolveFinding({findingId, status})`, `ao.postMessage({role, summaryMd})`, `ao.pollSteer()`, `ao.getSharedContext()`, `ao.getArtifact(key)`.\n")
+	b.WriteString("  - `ao_run_gate` (0-token shell verify or Guarded Chain `steps`), `ao_hitl` (context-aware HITL with `impact_level: low|medium|high`), `ao_search` (discover full `ao.*` JS SDK).\n")
 	b.WriteString("- **Anti-Fluff Rule:** Never emit synthetic `[ev:...]` tokens. Cite exact file paths, line numbers, git commits, and verified command outputs.\n")
 	return b.String()
 }
@@ -333,9 +334,10 @@ func RenderSwarmBriefMarkdown(opts CompileOptions, contractText string) string {
 	}
 	var b strings.Builder
 	b.WriteString("# AO Bounded Swarm Brief\n\n")
-	b.WriteString("IMPORTANT: Antigravity swarm workers do NOT inherit `.agents/rules/`. Include the verbatim Pod Contract below inside every `swarm(action=\"add\", brief=...)` call.\n\n")
+	b.WriteString("IMPORTANT: Antigravity swarm workers do NOT inherit `.agents/rules/` or MCP servers. Include the verbatim Pod Contract below inside every `swarm(action=\"add\", brief=...)` call.\n\n")
 	b.WriteString(fmt.Sprintf("- Recommended `workspace` for coding workers: `%s`\n", ws))
-	b.WriteString("- Land/merge worker edits BEFORE calling `swarm(action=\"kill\", name=...)`.\n\n")
+	b.WriteString("- Land/merge worker edits BEFORE calling `swarm(action=\"kill\", name=...)`.\n")
+	b.WriteString(fmt.Sprintf("- Swarm Worker CLI parity (since swarm workers lack MCP): `ao exec --scope pod --room %q 'ao.writeArtifact({key: \"...\", contentMd: \"...\"})'` (pass `--run %q` when needed; `ao exec --search` lists SDK methods).\n\n", opts.Room.ID, opts.Ticket.RunID))
 	if len(opts.Ticket.WorkerRoles) > 0 {
 		b.WriteString("## Allowed Workers & Model Pinning\n")
 		for _, wr := range opts.Ticket.WorkerRoles {
@@ -401,21 +403,21 @@ func RenderEffectivePrompt(opts CompileOptions, compiled CompiledPod) string {
 	switch opts.Ticket.Mode {
 	case domain.PodModeWorkflow:
 		if compiled.WorkflowPath != "" {
-			b.WriteString(fmt.Sprintf("\n\n---\n## Workflow Pod Instructions (`mode: workflow`)\nExecute or adapt the bounded script at `%s` using `run_workflow(ScriptPath=%q, Description=...)`, review/integrate results, verify checks, and persist your deliverable artifact via `ao_write_artifact`.", compiled.WorkflowPath, compiled.WorkflowPath))
+			b.WriteString(fmt.Sprintf("\n\n---\n## Workflow Pod Instructions (`mode: workflow`)\nExecute or adapt the bounded script at `%s` using `run_workflow(ScriptPath=%q, Description=...)`, review/integrate results, verify checks, and persist your deliverable artifact via `ao_execute(scope=\"pod\", ...)` calling `ao.writeArtifact(...)`.", compiled.WorkflowPath, compiled.WorkflowPath))
 		}
 	case domain.PodModeSwarm:
 		if compiled.SwarmBriefPath != "" {
-			b.WriteString(fmt.Sprintf("\n\n---\n## Swarm Pod Instructions (`mode: swarm`)\nRead `%s`, fan out bounded workers via `swarm`, embed the verbatim contract in every brief, merge/land verified changes before killing workers, and persist your deliverable artifact via `ao_write_artifact`.", compiled.SwarmBriefPath))
+			b.WriteString(fmt.Sprintf("\n\n---\n## Swarm Pod Instructions (`mode: swarm`)\nRead `%s`, fan out bounded workers via `swarm`, embed the verbatim contract in every brief, merge/land verified changes before killing workers, and persist your deliverable artifact via `ao_execute(scope=\"pod\", ...)` calling `ao.writeArtifact(...)`.", compiled.SwarmBriefPath))
 		}
 	case domain.PodModeSubagent:
 		if len(opts.Ticket.WorkerRoles) > 0 {
-			b.WriteString(fmt.Sprintf("\n\n---\n## Subagent Pod Instructions (`mode: subagent`)\nDelegate focused tasks cleanly via `invoke_subagent` to compiled roles (%s), verify checks, and persist deliverables via `ao_write_artifact`.", strings.Join(opts.Ticket.WorkerRoles, ", ")))
+			b.WriteString(fmt.Sprintf("\n\n---\n## Subagent Pod Instructions (`mode: subagent`)\nDelegate focused tasks cleanly via `invoke_subagent` to compiled roles (%s), verify checks, and persist deliverables via `ao_execute(scope=\"pod\", ...)` calling `ao.writeArtifact(...)`.", strings.Join(opts.Ticket.WorkerRoles, ", ")))
 		}
 	case domain.PodModeBoost:
-		b.WriteString(fmt.Sprintf("\n\n---\n## Boost Deep Reasoning Pod Instructions (`mode: boost`)\nYou are running `/boost` inside `WorkDir=%q`. Keep all file writes inside `allowed_paths`, never touch `protected_paths`, let the iterative implementation/challenge/verification loop finish, and persist your deliverable artifact via `ao_write_artifact`.", opts.WorkDir))
+		b.WriteString(fmt.Sprintf("\n\n---\n## Boost Deep Reasoning Pod Instructions (`mode: boost`)\nYou are running `/boost` inside `WorkDir=%q`. Keep all file writes inside `allowed_paths`, never touch `protected_paths`, let the iterative implementation/challenge/verification loop finish, and persist your deliverable artifact via `ao_execute(scope=\"pod\", ...)` calling `ao.writeArtifact(...)`.", opts.WorkDir))
 	case domain.PodModeTeamwork:
 		integrity := firstNonEmptyStr(opts.Ticket.TeamworkIntegrity, domain.TeamworkIntegrityDevelopment)
-		b.WriteString(fmt.Sprintf("\n\n---\n## Teamwork Autonomous Pod Instructions (`mode: teamwork`, `integrity_mode: %s`)\nCRITICAL CONSTRAINTS FOR HEADLESS `ao` EXECUTION:\n1. **Pin Project Directory:** Use the existing workspace `%s` directly; DO NOT create or switch to `~/teamwork_projects/...` so System 0 Scope Guard and Zero-Trust Verify run cleanly on `HEAD`.\n2. **Skip Interactive Phase 1 Q&A:** Do NOT ask scoping interview questions. Derive scope, requirements, acceptance criteria, and verification commands directly from Shared Context, `acceptance_contract`, and Assigned Task.\n3. **Integrity Mode:** Enforce `%s` verification rigor strictly inside `allowed_paths`/`protected_paths`.\n4. **Deliverable:** Persist your summary artifact via `ao_write_artifact` before exiting.", integrity, opts.WorkDir, integrity))
+		b.WriteString(fmt.Sprintf("\n\n---\n## Teamwork Autonomous Pod Instructions (`mode: teamwork`, `integrity_mode: %s`)\nCRITICAL CONSTRAINTS FOR HEADLESS `ao` EXECUTION:\n1. **Pin Project Directory:** Use the existing workspace `%s` directly; DO NOT create or switch to `~/teamwork_projects/...` so System 0 Scope Guard and Zero-Trust Verify run cleanly on `HEAD`.\n2. **Skip Interactive Phase 1 Q&A:** Do NOT ask scoping interview questions. Derive scope, requirements, acceptance criteria, and verification commands directly from Shared Context, `acceptance_contract`, and Assigned Task.\n3. **Integrity Mode:** Enforce `%s` verification rigor strictly inside `allowed_paths`/`protected_paths`.\n4. **Deliverable:** Persist your summary artifact via `ao_execute(scope=\"pod\", ...)` calling `ao.writeArtifact(...)` before exiting.", integrity, opts.WorkDir, integrity))
 	}
 	b.WriteString("\n\n---\n## Assigned Task\n")
 	b.WriteString(strings.TrimSpace(opts.Ticket.Prompt))

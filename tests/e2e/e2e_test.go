@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -379,13 +380,16 @@ stages:
 		"id":      1,
 		"method":  "tools/call",
 		"params": map[string]any{
-			"name": "ao_setup_project",
+			"name": "ao_execute",
 			"arguments": map[string]any{
-				"repo_path":     repo,
-				"playbook_yaml": pbYAML,
-				"custom_skills": map[string]any{
-					"e2e-skill": "---\nname: e2e-skill\n---\n# E2E Skill\n",
-				},
+				"scope": "studio",
+				"code": `return ao.setupProject({
+					repoPath: ` + fmt.Sprintf("%q", repo) + `,
+					playbookYaml: ` + fmt.Sprintf("%q", pbYAML) + `,
+					customSkills: {
+						"e2e-skill": "---\nname: e2e-skill\n---\n# E2E Skill\n"
+					}
+				});`,
 			},
 		},
 	})

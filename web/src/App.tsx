@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
   FolderKanban,
+  Layers,
   PanelLeft,
   Quote,
   Radio,
@@ -14,6 +15,7 @@ import type { HITLResolution, Playbook, Room, RoomDetail, WatchCursor } from "./
 import { api } from "./lib/api";
 import { statusDotClass, statusLabel } from "./lib/format";
 import { ArtifactDiff } from "./components/ArtifactDiff";
+import { BatchWavesView } from "./components/BatchWavesView";
 import { DagStrip } from "./components/DagStrip";
 import { DebateMatrix } from "./components/DebateMatrix";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -24,7 +26,7 @@ import { RoomTree } from "./components/RoomTree";
 import { SettingsModal } from "./components/SettingsModal";
 import { TraceInspector } from "./components/TraceInspector";
 
-type TopView = "rooms" | "playbooks";
+type TopView = "rooms" | "playbooks" | "batches";
 type RoomTab = "feed" | "artifacts" | "debate" | "trace" | "context";
 
 const SSE_EVENTS = [
@@ -49,6 +51,10 @@ const SSE_EVENTS = [
   "hitl.resumed",
   "hitl.auto_answered",
   "hitl.overridden",
+  "batch.started",
+  "batch.item_updated",
+  "batch.wave_advanced",
+  "batch.completed",
 ] as const;
 
 export const App: React.FC = () => {
@@ -56,6 +62,7 @@ export const App: React.FC = () => {
   const [roomTab, setRoomTab] = useState<RoomTab>("feed");
   const [contextPane, setContextPane] = useState<"full" | "neutral">("full");
   const [roomsDrawerOpen, setRoomsDrawerOpen] = useState(false);
+  const [batchRefreshCounter, setBatchRefreshCounter] = useState(0);
   const [playbooks, setPlaybooks] = useState<Playbook[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
@@ -175,6 +182,10 @@ export const App: React.FC = () => {
             // ignore malformed toast
           }
         }
+        if (evType.startsWith("batch.")) {
+          setBatchRefreshCounter((n) => n + 1);
+          return;
+        }
         const statusChanged =
           evType === "room.status" ||
           evType === "run.completed" ||
@@ -236,6 +247,7 @@ export const App: React.FC = () => {
             {(
               [
                 { id: "rooms", label: "Rooms" },
+                { id: "batches", label: "Batches" },
                 { id: "playbooks", label: "Playbooks" },
               ] as const
             ).map((item) => {
@@ -287,6 +299,15 @@ export const App: React.FC = () => {
       <main className="flex-1 flex min-h-0 overflow-hidden relative">
         {view === "playbooks" ? (
           <PlaybooksView playbooks={playbooks} />
+        ) : view === "batches" ? (
+          <BatchWavesView
+            sseVersion={batchRefreshCounter}
+            onOpenRoom={(roomId) => {
+              setSelectedRoomId(roomId);
+              setView("rooms");
+              api.rooms().then((r) => setRooms(r.rooms ?? [])).catch(() => {});
+            }}
+          />
         ) : (
           <div className="flex-1 flex min-w-0 min-h-0 relative">
             <RoomTree
@@ -485,11 +506,12 @@ export const App: React.FC = () => {
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Primary mobile navigation"
-        className="grid md:hidden grid-cols-3 gap-1 shrink-0 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] z-30"
+        className="grid md:hidden grid-cols-4 gap-1 shrink-0 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] z-30"
       >
         {(
           [
             { id: "rooms", label: "Rooms", icon: FolderKanban },
+            { id: "batches", label: "Batches", icon: Layers },
             { id: "playbooks", label: "Playbooks", icon: Workflow },
           ] as const
         ).map((item) => {

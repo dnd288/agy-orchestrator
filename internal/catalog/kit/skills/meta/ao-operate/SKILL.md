@@ -6,16 +6,17 @@ description: Launch, attach, live-steer, inspect guardrails, resolve HITL checkp
 # AO Run Operation & Telemetry Optimization
 
 ## Starting or Attaching Runs
-- **Start from AO Control Plane**: call `ao_create_room` + `ao_start_run` with `playbook_id`, `repo_path`, and task prompt. Return the live War-Room link `http://127.0.0.1:3095/?room=<roomId>`.
-- **Sync Current `agy` Chat Session (2-Way Entrypoint)**: call `ao_attach_session` passing `room_id` (or `playbook_id` + `repo_path`) and `conversation_id` so governance gates (`ao_run_gate`, `ao_request_hitl`, `ao_write_artifact`) and diff/trace cards stream live to Web UI `:3095`.
+- **Start from AO Control Plane (1 `ao_execute(scope="studio")` call)**: call `const rm = ao.createRoom({playbookId, repoPath, title}); return ao.startRun({roomId: rm.roomId, prompt});` and share `http://127.0.0.1:3095/?room=<roomId>`.
+- **Sync Current `agy` Chat Session (2-Way Entrypoint)**: call `ao_execute(scope="studio")` with `ao.attachSession({roomId?, playbookId?, repoPath?, conversationId})` so governance gates (`ao_run_gate`, `ao_hitl`, `ao_execute`) and diff/trace cards stream live to Web UI `:3095`.
+- **Parallel Batch Waves (0-Token System 0)**: call `ao.startBatch({playbookId, repoPath, queueFile, maxConcurrency, dryRun})` / `ao.listBatches()` / `ao.getBatch(id)` / `ao.cancelBatch(id)` / `ao.resumeBatch(id)` via `ao_execute`, or CLI `ao batch --queue <path> --playbook <id> --repo <path> --concurrency 3 --dry-run`.
 
 ## Live Steering & Hybrid HITL
-- Push mid-flight priority corrections with `ao_steer_run` (delivered immediately via stdin `--input-format stream-json` or queued for `ao_poll_steer`).
-- Inside `agy` Pods, ask human sign-off via `ao_request_hitl`. If answered within ~45s it resumes inline; otherwise `ao` suspends cleanly at `WAITING_HITL` and automatically resumes the exact session via `agy --resume <conversationId>` when the user approves in Web UI.
+- Push mid-flight priority corrections via `ao_execute(scope="studio")` calling `ao.steerRun({roomId, note})` (delivered immediately via stdin `--input-format stream-json` or queued for `ao.pollSteer()`).
+- Inside `agy` Pods, ask human sign-off via `ao_hitl`. If answered within ~45s it resumes inline; otherwise `ao` suspends cleanly at `WAITING_HITL` and automatically resumes the exact session via `agy --resume <conversationId>` when the user approves in Web UI.
 
 ## Post-Run Trace & Guardrail Audit
 After any run completes or fails:
-1. Call `ao_analyze_run`, `ao_get_run_trace`, and `ao_analyze_playbook` (for cross-run `Tokens/task (k)`, waste tokens, bypassed LLM calls, and role bottleneck trends across rooms).
+1. Call `ao_execute(scope="read")` to fetch `{ analysis: ao.analyzeRun({roomId}), trace: ao.getRunTrace({roomId}), playbookEff: ao.analyzePlaybook({playbookId, limit: 30}) }` (or via CLI `ao analyze --playbook <id>`).
 2. Inspect:
    - **Guardrail Blocks**: scope violations rolled back by System 0 or failed Zero-Trust `verify_commands`.
    - **Waste Spans & Retries**: repeated Pod failures or tight timeouts.

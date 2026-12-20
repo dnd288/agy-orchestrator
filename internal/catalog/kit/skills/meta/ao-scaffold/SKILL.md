@@ -1,6 +1,6 @@
 ---
 name: ao-scaffold
-description: Deploys curated project-native .agents/ agents & skills and .ao/playbook.yaml atomically via ao_setup_project with 4-Layer Guardrails and cross-model isolation.
+description: Deploys curated project-native .agents/ agents & skills and .ao/playbook.yaml atomically via ao_execute (ao.setupProject) with 4-Layer Guardrails and cross-model isolation.
 ---
 
 # AO Project Scaffold & Deployment
@@ -22,8 +22,14 @@ For every Pod stage in `<repo>/.ao/playbook.yaml`:
 - Layer 4 (**Zero-Trust Verify**): non-empty `verify_commands` (e.g., `go test ./...`, `bun run build`) executed independently by Go System 0.
 
 ## 3. Atomic Deployment
-Call `ao_setup_project` with:
-- `repo_path`, `playbook` (`ao/v1` YAML/JSON), `roles` (custom SOUL instructions + archetype inheritance + model/effort/skills), and `custom_skills` (any repo-specific `SKILL.md`).
+Call `ao_execute(scope="studio")` executing synchronous JS:
+```js
+return ao.setupProject({
+  repoPath: "<repo_path>",
+  playbookYaml: playbookYaml,
+  customSkills: customSkills // optional { slug: skillMarkdown }
+});
+```
 Verify the returned summary confirms:
 1. `<repo>/.ao/playbook.yaml` validated cleanly (`valid: true`).
 2. `<repo>/.agents/agents/<role>/agent.md` & `<repo>/.agents/skills/<name>/SKILL.md` written.

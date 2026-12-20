@@ -17,4 +17,4 @@ When a Pod runs with `mode: workflow`, Go System 2 generates a bounded workflow 
    - Every `agent(...)` call in `run_workflow` MUST state its exact sub-scope (within the parent Pod's `allowed_paths`) and remind the child never to touch `protected_paths`.
 
 3. **Aggregate & Verify Before Exit**:
-   - Integrate or inspect changes from isolated workspaces cleanly, run `ao_run_gate` or targeted tests once after integration, and persist the consolidated output via `ao_write_artifact`.
+   - Integrate or inspect changes from isolated workspaces cleanly, run `ao_run_gate` or targeted tests once after integration, and persist the consolidated output via `ao_execute(scope="pod", ...)` calling `ao.writeArtifact(...)`.

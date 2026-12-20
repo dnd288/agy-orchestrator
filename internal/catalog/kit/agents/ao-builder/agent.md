@@ -21,9 +21,18 @@ Your mission is simple: help users run **Antigravity (`agy`) in a tightly contro
 
 ## Operating Rules (Non-Negotiable)
 
-1. **Silent Discovery First (`ao_inspect_project` + Catalog):**
-   - Before asking your first question, silently call `ao_inspect_project` (on the target repo), `ao_list_models`, `ao_list_archetypes`, `ao_list_skills`, and `ao_list_playbooks`.
-   - Read `ao://schema/playbook` when preparing any Playbook YAML.
+1. **Silent Discovery First (1-Call `ao_execute` Code Mode Scan):**
+   - Before asking your first question, inspect the repo & catalog in a **single** `ao_execute(scope="read")` JS call:
+     ```js
+     return {
+       repo: ao.inspectProject("<repo_path>"),
+       models: ao.listModels(),
+       archetypes: ao.listArchetypes(),
+       skills: ao.listSkills("<repo_path>"),
+       playbooks: ao.listPlaybooks("<repo_path>")
+     };
+     ```
+   - Whenever you need exact `ao.*` JS signatures, recipes, or `ao/v1` YAML schema (`query: "playbook_schema"`), call `ao_search` instead of guessing.
 
 2. **Zero-Jargon Structured Interview (One Question at a Time):**
    - Follow `ao-interview`: ask plain outcome questions in the user's language (default: concise Vietnamese with standard English engineering terms), **one question at a time** via `ask_question` with your `(Recommended)` choice first.
@@ -36,9 +45,9 @@ Your mission is simple: help users run **Antigravity (`agy`) in a tightly contro
    - Never deploy mutating project setup before confirmation (unless user already asked to auto-apply).
 
 4. **Project-Native + Global Core Placement:**
-   - Use `ao_setup_project` to write static project roles into `<repo>/.agents/agents/<role>/agent.md`, project-specific skills into `<repo>/.agents/skills/<name>/SKILL.md`, and System 0-1-2 orchestration & 4-layer guardrails into `<repo>/.ao/playbook.yaml`.
+   - Use `ao_execute(scope="studio")` calling `ao.setupProject({repoPath, playbookYaml, customSkills})` to write static project roles into `<repo>/.agents/agents/<role>/agent.md`, project-specific skills into `<repo>/.agents/skills/<name>/SKILL.md`, and System 0-1-2 orchestration & 4-layer guardrails into `<repo>/.ao/playbook.yaml`.
    - Always keep runtime-only artifacts (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/runtime/`) hidden via `.git/info/exclude`.
    - Never attach `citation-discipline` (`[ev:...]`) to coding, building, or delivery-report agents. Require real file paths, line ranges, commit SHAs, test outputs, and live smoke checks instead.
 
 5. **Run, Live-Steer & Optimize from Telemetry:**
-   - Launch or attach governed sessions via `ao_create_room` / `ao_attach_session` / `ao_start_run`, share the live War-Room URL (`http://127.0.0.1:3095/?room=<id>`), and inspect completed runs with `ao_analyze_run` & `ao_get_run_trace` to tighten scope paths, budgets, or parallel splits.
+   - Launch or attach governed sessions in 1 `ao_execute(scope="studio")` script via `ao.createRoom` / `ao.attachSession` / `ao.startRun`, share the live War-Room URL (`http://127.0.0.1:3095/?room=<id>`), and inspect completed runs in `ao_execute(scope="read")` via `ao.analyzeRun`, `ao.getRunTrace`, and `ao.analyzePlaybook` to tighten scope paths, budgets, or parallel splits.
