@@ -116,6 +116,8 @@ func (s *Server) registerRoutes() {
 	// Debate, Diff, Export & Shared Context
 	m.HandleFunc("GET /api/rooms/{id}/diff", s.handleDiff)
 	m.HandleFunc("GET /api/rooms/{id}/artifacts/{key}/export", s.handleExportArtifact)
+	m.HandleFunc("GET /api/rooms/{id}/reports", s.handleListRoomReports)
+	m.HandleFunc("GET /api/rooms/{id}/reports/raw/{path...}", s.handleServeRoomReportFile)
 	m.HandleFunc("GET /api/rooms/{id}/shared-context", s.handleGetSharedContext)
 	m.HandleFunc("PUT /api/rooms/{id}/shared-context", s.handleUpdateSharedContext)
 	m.HandleFunc("GET /api/analytics/model-roi", s.handleModelROI)

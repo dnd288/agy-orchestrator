@@ -3,13 +3,10 @@ import {
   Bot,
   FolderKanban,
   PanelLeft,
-  Play,
-  Plus,
   Quote,
-  RotateCcw,
-  Settings,
+  Radio,
   ShieldAlert,
-  Square,
+  Terminal,
   Workflow,
   X,
 } from "lucide-react";
@@ -19,7 +16,7 @@ import { statusDotClass, statusLabel } from "./lib/format";
 import { ArtifactDiff } from "./components/ArtifactDiff";
 import { DagStrip } from "./components/DagStrip";
 import { DebateMatrix } from "./components/DebateMatrix";
-import { NewChatCanvas } from "./components/NewChatCanvas";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PlaybooksView } from "./components/PlaybooksView";
 import { RichText } from "./components/RichText";
 import { RoomFeed } from "./components/RoomFeed";
@@ -27,7 +24,7 @@ import { RoomTree } from "./components/RoomTree";
 import { SettingsModal } from "./components/SettingsModal";
 import { TraceInspector } from "./components/TraceInspector";
 
-type TopView = "rooms" | "playbooks" | "launchpad";
+type TopView = "rooms" | "playbooks";
 type RoomTab = "feed" | "artifacts" | "debate" | "trace" | "context";
 
 const SSE_EVENTS = [
@@ -64,7 +61,6 @@ export const App: React.FC = () => {
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [roomDetail, setRoomDetail] = useState<RoomDetail | null>(null);
   const [liveStdoutByPod, setLiveStdoutByPod] = useState<Record<string, string>>({});
-  const [launchpadPlaybookId, setLaunchpadPlaybookId] = useState<string | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoHitlToast, setAutoHitlToast] = useState<HITLResolution | null>(null);
   const [healthInfo, setHealthInfo] = useState<{
@@ -199,24 +195,12 @@ export const App: React.FC = () => {
     };
   }, [selectedRoomId, loadRoomDetail]);
 
-  const handleDeleteRoom = async (id: string) => {
-    try {
-      await api.deleteRoom(id);
-      const next = rooms.filter((r) => r.id !== id);
-      setRooms(next);
-      if (selectedRoomId === id) {
-        setSelectedRoomId(next[0]?.id ?? null);
-      }
-    } catch {
-      // ignore
-    }
-  };
-
   const activePlaybook = roomDetail
     ? playbooks.find((p) => p.id === roomDetail.room.playbookId)
     : undefined;
-  const latestRun = roomDetail?.runs[roomDetail.runs.length - 1];
-  const guardrailBlocks = roomDetail?.guardrailReports.filter((g) => !g.passed).length ?? 0;
+  const runs = roomDetail?.runs ?? [];
+  const latestRun = runs[runs.length - 1];
+  const guardrailBlocks = (roomDetail?.guardrailReports ?? []).filter((g) => !g.passed).length;
 
   return (
     <div className="h-[100dvh] w-screen overflow-hidden flex flex-col bg-[var(--bg-default)] text-[var(--fg-primary)]">
@@ -238,9 +222,12 @@ export const App: React.FC = () => {
             <span className="w-6 h-6 rounded-md bg-[var(--accent-subtle)] border border-[var(--accent-border)] flex items-center justify-center font-mono text-[11px] font-semibold text-[var(--accent-bright)] shrink-0">
               ao
             </span>
-            <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="text-[13px] font-semibold tracking-tight text-[var(--fg-strong)] block truncate">
                 agy-orchestrator
+              </span>
+              <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[10px] font-mono text-[var(--fg-secondary)] shrink-0">
+                Monitor
               </span>
             </div>
           </div>
@@ -250,7 +237,6 @@ export const App: React.FC = () => {
               [
                 { id: "rooms", label: "Rooms" },
                 { id: "playbooks", label: "Playbooks" },
-                { id: "launchpad", label: "Launchpad" },
               ] as const
             ).map((item) => {
               const active = view === item.id;
@@ -291,8 +277,8 @@ export const App: React.FC = () => {
             onClick={() => setSettingsOpen(true)}
             className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--fg-secondary)] hover:text-[var(--fg-strong)] hover:bg-[var(--bg-surface-hover)] text-[12px] font-medium cursor-pointer"
           >
-            <Settings className="w-3.5 h-3.5" />
-            Settings
+            <Terminal className="w-3.5 h-3.5" />
+            Runtime
           </button>
         </div>
       </header>
@@ -300,34 +286,13 @@ export const App: React.FC = () => {
       {/* Main Content */}
       <main className="flex-1 flex min-h-0 overflow-hidden relative">
         {view === "playbooks" ? (
-          <PlaybooksView
-            playbooks={playbooks}
-            onRunPlaybook={(pbId) => {
-              setLaunchpadPlaybookId(pbId);
-              setView("launchpad");
-            }}
-            onPlaybooksChanged={loadBootstrap}
-          />
-        ) : view === "launchpad" ? (
-          <NewChatCanvas
-            playbooks={playbooks}
-            initialPlaybookId={launchpadPlaybookId}
-            onCreated={(newRoomId) => {
-              setLaunchpadPlaybookId(undefined);
-              loadBootstrap();
-              setSelectedRoomId(newRoomId);
-              setRoomTab("feed");
-              setView("rooms");
-            }}
-          />
+          <PlaybooksView playbooks={playbooks} />
         ) : (
           <div className="flex-1 flex min-w-0 min-h-0 relative">
             <RoomTree
               rooms={rooms}
               selectedRoomId={selectedRoomId}
               onSelect={(id) => setSelectedRoomId(id)}
-              onDelete={handleDeleteRoom}
-              onNewRoom={() => setView("launchpad")}
               mobileOpen={roomsDrawerOpen}
               onCloseMobile={() => setRoomsDrawerOpen(false)}
             />
@@ -369,25 +334,14 @@ export const App: React.FC = () => {
 
                     <div className="flex items-center gap-2 shrink-0">
                       {latestRun?.status === "RUNNING" ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            api.cancelRun(roomDetail.room.id, latestRun.id).then(() => loadRoomDetail(roomDetail.room.id))
-                          }
-                          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 min-h-[34px] rounded-md border border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)] text-[12px] font-medium cursor-pointer"
-                        >
-                          <Square className="w-3 h-3" />
-                          Cancel Run
-                        </button>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--status-watch-border)] bg-[var(--status-watch-bg)] text-[11px] font-mono text-[var(--status-watch)]">
+                          <Radio className="w-3 h-3 wm-sse-pulse" />
+                          LIVE STREAM
+                        </span>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => api.startRun(roomDetail.room.id).then(() => loadRoomDetail(roomDetail.room.id))}
-                          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 min-h-[34px] rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] text-[12px] font-medium cursor-pointer"
-                        >
-                          <Play className="w-3 h-3" />
-                          Run DAG
-                        </button>
+                        <span className="hidden sm:inline-flex px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[11px] font-mono text-[var(--fg-muted)]">
+                          Read-Only Monitor
+                        </span>
                       )}
                     </div>
                   </div>
@@ -397,8 +351,8 @@ export const App: React.FC = () => {
                     {(
                       [
                         { id: "feed", label: "Feed" },
-                        { id: "artifacts", label: `Artifacts (${roomDetail.artifacts.length})` },
-                        { id: "debate", label: `Debate (${roomDetail.debateFindings.length})` },
+                        { id: "artifacts", label: `Artifacts (${(roomDetail.artifacts ?? []).length})` },
+                        { id: "debate", label: `Debate (${(roomDetail.debateFindings ?? []).length})` },
                         { id: "trace", label: "Trace" },
                         { id: "context", label: "Context" },
                       ] as const
@@ -430,106 +384,99 @@ export const App: React.FC = () => {
 
                 <DagStrip
                   playbook={activePlaybook}
-                  executions={roomDetail.executions}
+                  executions={roomDetail.executions ?? []}
                   activeStageId={latestRun?.currentStageId}
                   watchCursors={roomDetail.watchCursors}
                 />
 
-                {roomTab === "feed" ? (
-                  <RoomFeed
-                    detail={roomDetail}
-                    liveStdoutByPod={liveStdoutByPod}
-                    onRefresh={() => loadRoomDetail(roomDetail.room.id)}
-                  />
-                ) : roomTab === "artifacts" ? (
-                  <ArtifactDiff roomId={roomDetail.room.id} artifacts={roomDetail.artifacts} />
-                ) : roomTab === "debate" ? (
-                  <DebateMatrix
-                    roomId={roomDetail.room.id}
-                    findings={roomDetail.debateFindings}
-                    onResolved={() => loadRoomDetail(roomDetail.room.id)}
-                  />
-                ) : roomTab === "trace" ? (
-                  <TraceInspector roomId={roomDetail.room.id} runs={roomDetail.runs} />
-                ) : (
-                  <div className="flex-1 overflow-y-auto p-3 sm:p-6">
-                    <div className="mx-auto max-w-5xl space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-[14px] font-semibold text-[var(--fg-strong)]">
-                            @pm Shared Context {roomDetail.sharedContext ? `(v${roomDetail.sharedContext.version})` : ""}
-                          </h3>
-                          <p className="mt-0.5 inline-flex items-center gap-1.5 text-[11.5px] font-mono text-[var(--fg-muted)]">
-                            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                            Sanitized neutral_md is passed to isolated Reviewer Pods
-                          </p>
+                <ErrorBoundary resetKey={`${roomDetail.room.id}:${roomTab}`} title="Room panel render error">
+                  {roomTab === "feed" ? (
+                    <RoomFeed detail={roomDetail} liveStdoutByPod={liveStdoutByPod} />
+                  ) : roomTab === "artifacts" ? (
+                    <ArtifactDiff roomId={roomDetail.room.id} artifacts={roomDetail.artifacts ?? []} />
+                  ) : roomTab === "debate" ? (
+                    <DebateMatrix findings={roomDetail.debateFindings ?? []} />
+                  ) : roomTab === "trace" ? (
+                    <TraceInspector roomId={roomDetail.room.id} runs={roomDetail.runs ?? []} />
+                  ) : (
+                    <div className="flex-1 overflow-y-auto p-3 sm:p-6">
+                      <div className="mx-auto max-w-5xl space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-[14px] font-semibold text-[var(--fg-strong)]">
+                              @pm Shared Context {roomDetail.sharedContext ? `(v${roomDetail.sharedContext.version})` : ""}
+                            </h3>
+                            <p className="mt-0.5 inline-flex items-center gap-1.5 text-[11.5px] font-mono text-[var(--fg-muted)]">
+                              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                              Sanitized neutral_md is passed to isolated Reviewer Pods
+                            </p>
+                          </div>
+
+                          <div className="flex lg:hidden items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setContextPane("full")}
+                              className={`px-2.5 py-1 rounded text-[11.5px] font-medium cursor-pointer ${
+                                contextPane === "full"
+                                  ? "bg-[var(--bg-elevated)] text-[var(--fg-strong)]"
+                                  : "text-[var(--fg-secondary)]"
+                              }`}
+                            >
+                              Full Context
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setContextPane("neutral")}
+                              className={`px-2.5 py-1 rounded text-[11.5px] font-medium cursor-pointer ${
+                                contextPane === "neutral"
+                                  ? "bg-[var(--bg-elevated)] text-[var(--fg-strong)]"
+                                  : "text-[var(--fg-secondary)]"
+                              }`}
+                            >
+                              Neutral Reviewer
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="flex lg:hidden items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setContextPane("full")}
-                            className={`px-2.5 py-1 rounded text-[11.5px] font-medium cursor-pointer ${
-                              contextPane === "full"
-                                ? "bg-[var(--bg-elevated)] text-[var(--fg-strong)]"
-                                : "text-[var(--fg-secondary)]"
-                            }`}
-                          >
-                            Full Context
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setContextPane("neutral")}
-                            className={`px-2.5 py-1 rounded text-[11.5px] font-medium cursor-pointer ${
-                              contextPane === "neutral"
-                                ? "bg-[var(--bg-elevated)] text-[var(--fg-strong)]"
-                                : "text-[var(--fg-secondary)]"
-                            }`}
-                          >
-                            Neutral Reviewer
-                          </button>
-                        </div>
+                        {roomDetail.sharedContext ? (
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <div
+                              className={`wm-gov-card p-4 ${contextPane === "neutral" ? "hidden lg:block" : ""}`}
+                            >
+                              <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--fg-muted)] mb-2.5">
+                                Rendered Shared Context
+                              </div>
+                              <RichText content={roomDetail.sharedContext.renderedMd} />
+                            </div>
+                            <div
+                              className={`wm-gov-card p-4 ${contextPane === "full" ? "hidden lg:block" : ""}`}
+                            >
+                              <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--status-pass)] mb-2.5">
+                                Sanitized Neutral Reviewer View
+                              </div>
+                              <RichText content={roomDetail.sharedContext.neutralMd || roomDetail.sharedContext.renderedMd} />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="wm-gov-card p-6 text-center text-[13px] text-[var(--fg-muted)]">
+                            No shared context snapshot yet.
+                          </div>
+                        )}
                       </div>
-
-                      {roomDetail.sharedContext ? (
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                          <div
-                            className={`wm-gov-card p-4 ${contextPane === "neutral" ? "hidden lg:block" : ""}`}
-                          >
-                            <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--fg-muted)] mb-2.5">
-                              Rendered Shared Context
-                            </div>
-                            <RichText content={roomDetail.sharedContext.renderedMd} />
-                          </div>
-                          <div
-                            className={`wm-gov-card p-4 ${contextPane === "full" ? "hidden lg:block" : ""}`}
-                          >
-                            <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--status-pass)] mb-2.5">
-                              Sanitized Neutral Reviewer View
-                            </div>
-                            <RichText content={roomDetail.sharedContext.neutralMd || roomDetail.sharedContext.renderedMd} />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="wm-gov-card p-6 text-center text-[13px] text-[var(--fg-muted)]">
-                          No shared context snapshot yet.
-                        </div>
-                      )}
                     </div>
-                  </div>
-                )}
+                  )}
+                </ErrorBoundary>
               </div>
             ) : (
-              <NewChatCanvas
-                playbooks={playbooks}
-                initialPlaybookId={launchpadPlaybookId}
-                onCreated={(newRoomId) => {
-                  loadBootstrap();
-                  setSelectedRoomId(newRoomId);
-                  setRoomTab("feed");
-                  setView("rooms");
-                }}
-              />
+              <div className="flex-1 flex items-center justify-center p-6">
+                <div className="max-w-md wm-gov-card p-6 text-center space-y-2">
+                  <div className="text-[14px] font-semibold text-[var(--fg-strong)]">Monitoring Mode</div>
+                  <p className="text-[12.5px] text-[var(--fg-secondary)] leading-relaxed">
+                    Launch or steer runs from <code className="font-mono text-[var(--fg-primary)]">agy</code> CLI or{" "}
+                    <code className="font-mono text-[var(--fg-primary)]">ao</code> MCP; live rooms, traces, and artifacts stream here automatically.
+                  </p>
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -538,13 +485,12 @@ export const App: React.FC = () => {
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Primary mobile navigation"
-        className="grid md:hidden grid-cols-4 gap-1 shrink-0 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] z-30"
+        className="grid md:hidden grid-cols-3 gap-1 shrink-0 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] z-30"
       >
         {(
           [
             { id: "rooms", label: "Rooms", icon: FolderKanban },
             { id: "playbooks", label: "Playbooks", icon: Workflow },
-            { id: "launchpad", label: "Launchpad", icon: Plus },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -578,16 +524,12 @@ export const App: React.FC = () => {
             settingsOpen ? "bg-[var(--surface-t2)] text-[var(--fg-strong)]" : "text-[var(--fg-secondary)]"
           }`}
         >
-          <Settings className={`w-4 h-4 ${settingsOpen ? "text-[var(--accent-hover)]" : ""}`} />
-          <span>Settings</span>
+          <Terminal className={`w-4 h-4 ${settingsOpen ? "text-[var(--accent-hover)]" : ""}`} />
+          <span>Runtime</span>
         </button>
       </nav>
 
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        onReloaded={() => loadBootstrap()}
-      />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       {autoHitlToast ? (
         <div className="fixed top-14 left-3 right-3 sm:left-auto sm:right-4 sm:w-[390px] z-50 rounded-lg border border-[var(--status-pass-border)] bg-[var(--bg-elevated)] p-3.5 shadow-[var(--shadow-popover)]">
@@ -597,7 +539,7 @@ export const App: React.FC = () => {
                 <Bot className="w-3.5 h-3.5" />
               </span>
               <span className="text-[12.5px] font-semibold text-[var(--fg-strong)] truncate">
-                Auto-Answered HITL · {(autoHitlToast.confidence * 100).toFixed(0)}% conf
+                Auto-Answered HITL · {((autoHitlToast.confidence ?? 0) * 100).toFixed(0)}% conf
               </span>
             </div>
             <button
@@ -620,23 +562,6 @@ export const App: React.FC = () => {
               <span className="truncate">{autoHitlToast.evidenceQuote}</span>
             </div>
           ) : null}
-          <div className="mt-2.5 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const target = autoHitlToast;
-                setAutoHitlToast(null);
-                api
-                  .overrideHitlResolution(target.roomId, target.id, { pause: true })
-                  .then(() => loadRoomDetail(target.roomId))
-                  .catch(() => {});
-              }}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-md border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[11.5px] font-medium text-[var(--status-warn-fg)] cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Override &amp; Pause
-            </button>
-          </div>
         </div>
       ) : null}
     </div>

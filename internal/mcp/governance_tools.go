@@ -65,6 +65,7 @@ func (s *Server) governanceToolSpecs() []toolSpec {
 					"run_id":       map[string]any{"type": "string"},
 					"artifact_key": map[string]any{"type": "string"},
 					"title":        map[string]any{"type": "string"},
+					"format":       map[string]any{"type": "string", "enum": []string{"markdown", "html", "json", "text"}},
 					"content_md":   map[string]any{"type": "string"},
 					"role":         map[string]any{"type": "string"},
 					"change_note":  map[string]any{"type": "string"},
@@ -295,12 +296,21 @@ func (s *Server) dispatchGovernanceTool(ctx context.Context, name string, args m
 				actorID = a.ID
 			}
 		}
+		format := strings.ToLower(strings.TrimSpace(strArg(args, "format")))
+		if format == "" {
+			format = "markdown"
+		}
+		switch format {
+		case "markdown", "html", "json", "text":
+		default:
+			return toolErr("unsupported format %q (expected markdown, html, json, or text)", format)
+		}
 		art := &domain.Artifact{
 			RoomID:          roomID,
 			RunID:           runID,
 			ArtifactKey:     key,
 			Title:           firstNonEmpty(strArg(args, "title"), key),
-			Format:          "markdown",
+			Format:          format,
 			ContentMD:       content,
 			ProducedByActor: actorID,
 			ChangeNote:      firstNonEmpty(strArg(args, "change_note"), "MCP write"),

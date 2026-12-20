@@ -1,40 +1,15 @@
 import React, { useState } from "react";
-import { Check, Copy, PauseCircle, X } from "lucide-react";
+import { Check, Copy, PauseCircle } from "lucide-react";
 import type { HITLCheckpoint } from "../types";
-import { api } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
 import { RichText } from "./RichText";
 
 export const HitlResumeBanner: React.FC<{
-  roomId: string;
   checkpoint: HITLCheckpoint;
-  onResolved: () => void;
-}> = ({ roomId, checkpoint, onResolved }) => {
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+}> = ({ checkpoint }) => {
   const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const options = checkpoint.options && checkpoint.options.length > 0 ? checkpoint.options : ["Approve", "Reject"];
-
-  const submit = async (decision: string, rejected = false) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.resolveCheckpoint(roomId, {
-        checkpointId: checkpoint.id,
-        decision,
-        note: note.trim() || undefined,
-        rejected,
-      });
-      setNote("");
-      onResolved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to submit HITL decision");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const copyResume = async () => {
     if (!checkpoint.agyConversationId) return;
@@ -76,39 +51,21 @@ export const HitlResumeBanner: React.FC<{
         </div>
       ) : null}
 
-      <div className="space-y-2">
-        <input
-          type="text"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="Optional note or steering instruction for agy --resume..."
-          disabled={busy}
-          className="w-full min-h-[40px] px-3 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] text-[12.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)]"
-        />
-        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
-          {options.map((opt) => {
-            const isReject = /reject|abort|deny|cancel/i.test(opt);
-            return (
-              <button
-                key={opt}
-                type="button"
-                disabled={busy}
-                onClick={() => submit(opt, isReject)}
-                className={`inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[40px] sm:min-h-[34px] rounded-md text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
-                  isReject
-                    ? "border border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]"
-                    : "bg-[var(--accent)] text-[var(--accent-on)] hover:bg-[var(--accent-hover)]"
-                }`}
-              >
-                {isReject ? <X className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
-                {opt}
-              </button>
-            );
-          })}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {options.map((opt) => (
+            <span
+              key={opt}
+              className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[11.5px] font-mono text-[var(--fg-secondary)]"
+            >
+              {opt}
+            </span>
+          ))}
         </div>
+        <span className="text-[11px] font-mono text-[var(--fg-muted)]">
+          Respond via agy CLI / ao MCP
+        </span>
       </div>
-
-      {error ? <div className="text-[11.5px] font-mono text-[var(--status-fail-fg)]">{error}</div> : null}
     </div>
   );
 };

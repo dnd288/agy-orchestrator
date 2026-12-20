@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Copy, Lock, Pencil, Shield, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Check, Copy, Lock, Shield, X } from "lucide-react";
 import type { Playbook } from "../types";
 import { copyToClipboard } from "../lib/clipboard";
 import { isOrchestratorRole } from "../lib/orchestratorPresets";
@@ -10,13 +10,8 @@ export const PlaybookInspectorSidebar: React.FC<{
   playbook: Playbook;
   selection: CanvasSelection | null;
   onClose: () => void;
-  onEditRole?: (roleId: string) => void;
-  onEditStage?: (stageId: string) => void;
-  onDeleteRole?: (roleId: string) => Promise<void> | void;
-}> = ({ playbook, selection, onClose, onEditRole, onEditStage, onDeleteRole }) => {
+}> = ({ playbook, selection, onClose }) => {
   const [copied, setCopied] = useState(false);
-  const [deleteErr, setDeleteErr] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
 
   if (!selection) return null;
 
@@ -27,7 +22,6 @@ export const PlaybookInspectorSidebar: React.FC<{
 
   const isReadOnly = Boolean(guardrails?.readOnly || role?.readOnly || stage?.kind === "watch");
   const usesOrch = isOrchestratorRole(role);
-  const canEditStage = Boolean(stage && (stage.kind === "pod" || stage.kind === "supervisor") && onEditStage);
 
   const builderPrompt = [
     `Use ao-builder via ao MCP to update playbook "${playbook.id}"`,
@@ -42,41 +36,6 @@ export const PlaybookInspectorSidebar: React.FC<{
     if (await copyToClipboard(builderPrompt)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
-    }
-  };
-
-  const handleDeleteRole = async () => {
-    if (!roleId || !onDeleteRole) return;
-    setDeleteErr(null);
-    const refs: string[] = [];
-    for (const st of playbook.stages ?? []) {
-      if (
-        st.role === roleId ||
-        st.reviewerRole === roleId ||
-        st.authorRole === roleId ||
-        st.leadRole === roleId ||
-        st.pod?.workerRoles?.includes(roleId) ||
-        st.allowedWorkers?.includes(roleId) ||
-        st.tasks?.some((t) => t.role === roleId)
-      ) {
-        refs.push(st.id);
-      }
-    }
-    if (refs.length > 0) {
-      setDeleteErr(`Referenced by stage(s): ${refs.join(", ")}`);
-      return;
-    }
-    if (Object.keys(playbook.roles ?? {}).length <= 1) {
-      setDeleteErr("Playbook must keep at least 1 role.");
-      return;
-    }
-    setDeleting(true);
-    try {
-      await onDeleteRole(roleId);
-    } catch (err) {
-      setDeleteErr(err instanceof Error ? err.message : "Delete failed");
-    } finally {
-      setDeleting(false);
     }
   };
 
@@ -170,12 +129,6 @@ export const PlaybookInspectorSidebar: React.FC<{
                   </span>
                 </div>
               </div>
-
-              {deleteErr ? (
-                <div className="px-2.5 py-1.5 rounded border border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] font-mono text-[11px] text-[var(--status-fail-fg)]">
-                  {deleteErr}
-                </div>
-              ) : null}
 
               {role.skills && role.skills.length > 0 ? (
                 <div>
@@ -333,42 +286,6 @@ export const PlaybookInspectorSidebar: React.FC<{
         </div>
 
         <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--bg-inset)] space-y-2 pb-[max(12px,env(safe-area-inset-bottom))]">
-          {(role && roleId && onEditRole) || canEditStage ? (
-            <div className="flex flex-wrap gap-2">
-              {role && roleId && onEditRole ? (
-                <button
-                  type="button"
-                  onClick={() => onEditRole(roleId)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-md bg-[var(--accent)] text-[var(--accent-on)] hover:bg-[var(--accent-hover)] text-[12px] font-medium cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  Edit Agent
-                </button>
-              ) : null}
-              {canEditStage && stage ? (
-                <button
-                  type="button"
-                  onClick={() => onEditStage?.(stage.id)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--fg-strong)] hover:bg-[var(--bg-surface-hover)] text-[12px] font-medium cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  Edit Stage
-                </button>
-              ) : null}
-              {role && roleId && onDeleteRole && !stage ? (
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={handleDeleteRole}
-                  title="Delete unused agent role"
-                  className="inline-flex items-center justify-center px-2.5 min-h-[38px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:text-[var(--status-fail-fg)] cursor-pointer disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
           <button
             type="button"
             onClick={copyPrompt}

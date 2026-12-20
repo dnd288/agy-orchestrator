@@ -619,3 +619,17 @@
     box-shadow var(--motion-fast) var(--ease-standard),
     opacity var(--motion-fast) var(--ease-standard);
 }
+
+.wm-md pre code {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  font-size: 12px;
+  word-break: normal;
+}
+
+.wm-md li:has(> input[type="checkbox"]) {
+  list-style: none;
+  margin-left: -1rem;
+}

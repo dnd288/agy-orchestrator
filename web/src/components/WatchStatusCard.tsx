@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, FileJson, Radio, Zap } from "lucide-react";
+import { CheckCircle2, FileJson, Radio } from "lucide-react";
 import type { WatchCursor } from "../types";
-import { api } from "../lib/api";
 import { statusDotClass, statusLabel } from "../lib/format";
 
 function computeSecs(iso?: string): number {
@@ -12,13 +11,10 @@ function computeSecs(iso?: string): number {
 }
 
 export const WatchStatusCard: React.FC<{
-  roomId: string;
   cursor: WatchCursor;
-  onTriggered?: () => void;
-}> = ({ roomId, cursor, onTriggered }) => {
+}> = ({ cursor }) => {
   const isWatching = cursor.status === "WATCHING";
   const [countdown, setCountdown] = useState<number>(() => computeSecs(cursor.nextPollAt));
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!isWatching || !cursor.nextPollAt) {
@@ -31,16 +27,6 @@ export const WatchStatusCard: React.FC<{
     }, 1000);
     return () => window.clearInterval(timer);
   }, [isWatching, cursor.nextPollAt]);
-
-  const triggerNow = async () => {
-    setBusy(true);
-    try {
-      await api.triggerWatch(roomId, cursor.stageId);
-      onTriggered?.();
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className={isWatching ? "wm-watch-card" : "wm-gov-card"}>
@@ -65,18 +51,6 @@ export const WatchStatusCard: React.FC<{
             {statusLabel(cursor.status)}
           </span>
         </div>
-
-        {isWatching ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={triggerNow}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 min-h-[34px] rounded-md border border-[var(--status-watch-border)] bg-[var(--bg-surface)] text-[11.5px] font-medium text-[var(--fg-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer disabled:opacity-50"
-          >
-            <Zap className="w-3.5 h-3.5 text-[var(--status-watch)]" />
-            {busy ? "Polling..." : "Trigger Now"}
-          </button>
-        ) : null}
       </div>
 
       <div className="p-3.5 space-y-2.5">

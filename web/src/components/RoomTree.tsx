@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { FolderGit2, Plus, Search, Trash2, X } from "lucide-react";
+import { FolderGit2, Search, X } from "lucide-react";
 import type { Room } from "../types";
 import { formatTimeShort, statusDotClass, statusLabel } from "../lib/format";
 
@@ -7,11 +7,9 @@ export const RoomTree: React.FC<{
   rooms: Room[];
   selectedRoomId: string | null;
   onSelect: (id: string) => void;
-  onDelete: (id: string) => void;
-  onNewRoom: () => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
-}> = ({ rooms, selectedRoomId, onSelect, onDelete, onNewRoom, mobileOpen = false, onCloseMobile }) => {
+}> = ({ rooms, selectedRoomId, onSelect, mobileOpen = false, onCloseMobile }) => {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "hitl">("all");
 
@@ -38,29 +36,16 @@ export const RoomTree: React.FC<{
           <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--fg-muted)]">
             Rooms ({rooms.length})
           </span>
-          <div className="flex items-center gap-1.5">
+          {isDrawer && onCloseMobile ? (
             <button
               type="button"
-              onClick={() => {
-                onNewRoom();
-                onCloseMobile?.();
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[11.5px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+              aria-label="Close rooms drawer"
+              onClick={onCloseMobile}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-md border border-[var(--border-subtle)] text-[var(--fg-secondary)] hover:text-[var(--fg-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
             >
-              <Plus className="w-3 h-3" />
-              New Run
+              <X className="w-4 h-4" />
             </button>
-            {isDrawer && onCloseMobile ? (
-              <button
-                type="button"
-                aria-label="Close rooms drawer"
-                onClick={onCloseMobile}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-md border border-[var(--border-subtle)] text-[var(--fg-secondary)] hover:text-[var(--fg-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            ) : null}
-          </div>
+          ) : null}
         </div>
 
         <div className="relative flex items-center">
@@ -102,7 +87,7 @@ export const RoomTree: React.FC<{
         {filtered.length === 0 ? (
           <div className="px-3 py-8 text-center text-[12px] text-[var(--fg-muted)]">
             {rooms.length === 0
-              ? "No rooms yet. Launch a playbook to start a controlled run."
+              ? "No rooms yet. Launch runs from agy CLI / ao MCP to monitor them here."
               : "No rooms match the current filter."}
           </div>
         ) : (
@@ -121,24 +106,11 @@ export const RoomTree: React.FC<{
                     : "bg-transparent border-transparent hover:bg-[var(--surface-t2)]"
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2 min-w-0">
-                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${statusDotClass(rm.status)}`} />
-                    <span className="text-[12.5px] font-medium text-[var(--fg-strong)] leading-snug line-clamp-2">
-                      {rm.title}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    title="Delete room"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDelete(rm.id);
-                    }}
-                    className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 p-1.5 -m-1 rounded hover:bg-[var(--bg-inset)] text-[var(--fg-muted)] hover:text-[var(--status-fail-fg)] transition-opacity cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                <div className="flex items-start gap-2 min-w-0">
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${statusDotClass(rm.status)}`} />
+                  <span className="text-[12.5px] font-medium text-[var(--fg-strong)] leading-snug line-clamp-2">
+                    {rm.title}
+                  </span>
                 </div>
 
                 <div className="mt-1.5 pl-3.5 flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--fg-secondary)]">

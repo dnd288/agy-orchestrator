@@ -406,6 +406,7 @@ func (s *Server) handleExportArtifact(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
 	key := r.PathValue("key")
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	download := strings.TrimSpace(r.URL.Query().Get("download")) == "1"
 	ver, _ := strconv.Atoi(r.URL.Query().Get("version"))
 	var art domain.Artifact
 	var err error
@@ -418,16 +419,23 @@ func (s *Server) handleExportArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	safeKey := sanitizeDownloadName(key, "artifact")
 	switch format {
 	case "html":
-		out := export.ExportHTML(art.Title, art.ContentMD)
+		out := export.ExportHTMLWithFormat(art.Title, art.Format, art.ContentMD)
+		disp := "inline"
+		if download {
+			disp = "attachment"
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-v%d.html"`, key, art.Version))
-		http.ServeContent(w, r, key+".html", time.Now(), bytes.NewReader(out))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s-v%d.html"`, disp, safeKey, art.Version))
+		http.ServeContent(w, r, safeKey+".html", time.Now(), bytes.NewReader(out))
 	default:
 		out := export.ExportMarkdown(art.Title, art.ContentMD)
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-v%d.md"`, key, art.Version))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-v%d.md"`, safeKey, art.Version))
 		_, _ = w.Write(out)
 	}
 }

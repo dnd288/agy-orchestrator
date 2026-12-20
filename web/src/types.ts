@@ -283,6 +283,18 @@ export interface Artifact {
   createdAt: string;
 }
 
+export interface WorkspaceReportFile {
+  path: string;
+  name: string;
+  dir: string;
+  kind: "html" | "markdown" | "json" | "image" | "text" | string;
+  sizeBytes: number;
+  modTime: string;
+  source: "worktree" | "repo" | string;
+  matchedRoom: boolean;
+  rawUrl: string;
+}
+
 export interface DebateFinding {
   id: string;
   roomId: string;
