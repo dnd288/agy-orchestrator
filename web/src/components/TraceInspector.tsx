@@ -82,7 +82,7 @@ export const TraceInspector: React.FC<{
       {error ? <div className="text-[12px] font-mono text-[var(--status-fail-fg)]">{error}</div> : null}
 
       {analysis ? (
-        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-9 gap-2">
           {[
             { label: "Wall Time", val: formatDurationMs(analysis.kpis?.wallTimeMs ?? 0) },
             { label: "Speedup", val: `${(analysis.kpis?.parallelSpeedup ?? 0).toFixed(2)}x` },
@@ -98,6 +98,7 @@ export const TraceInspector: React.FC<{
               warn: (analysis.kpis?.guardrailBlockCount ?? 0) > 0,
             },
             { label: "Sys0 Gates", val: String(analysis.kpis?.system0GateCount ?? 0) },
+            { label: "Bypassed LLM", val: String(analysis.kpis?.bypassedLlmCalls ?? 0) },
             {
               label: "Errors",
               val: String(analysis.kpis?.errorSpanCount ?? 0),

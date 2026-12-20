@@ -28,14 +28,40 @@ func (s *Server) governanceToolSpecs() []toolSpec {
 	return []toolSpec{
 		{
 			Name:        "ao_run_gate",
-			Description: "Execute a 0-token deterministic System 0 shell verification command inside a Room workspace.",
+			Description: "Execute a 0-token System 0 shell verification command or a Guarded Chain of steps inside a Room workspace.",
 			InputSchema: map[string]any{
 				"type":     "object",
-				"required": []string{"room_id", "command"},
+				"required": []string{"room_id"},
 				"properties": map[string]any{
 					"room_id":     map[string]any{"type": "string"},
+					"run_id":      map[string]any{"type": "string"},
 					"command":     map[string]any{"type": "string"},
 					"timeout_sec": map[string]any{"type": "integer"},
+					"steps": map[string]any{
+						"type":        "array",
+						"description": "Optional multi-step Guarded Chain evaluated deterministically at 0 tokens (stops on first guard failure unless continue_on_fail=true).",
+						"items": map[string]any{
+							"type":     "object",
+							"required": []string{"command"},
+							"properties": map[string]any{
+								"id":               map[string]any{"type": "string"},
+								"command":          map[string]any{"type": "string"},
+								"timeout_sec":      map[string]any{"type": "integer"},
+								"continue_on_fail": map[string]any{"type": "boolean"},
+								"guard": map[string]any{
+									"type": "object",
+									"properties": map[string]any{
+										"exit_code":           map[string]any{"type": "integer"},
+										"stdout_contains":     map[string]any{"type": "string"},
+										"stdout_not_contains": map[string]any{"type": "string"},
+										"stdout_equals":       map[string]any{"type": "string"},
+										"stderr_empty":        map[string]any{"type": "boolean"},
+										"json_equals":         map[string]any{"type": "object"},
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
@@ -233,25 +259,135 @@ func (s *Server) dispatchGovernanceTool(ctx context.Context, name string, args m
 	switch name {
 	case "ao_run_gate":
 		roomID := strArg(args, "room_id")
-		cmdStr := strArg(args, "command")
-		if cmdStr == "" {
-			return toolErr("command is required")
-		}
-		if playbook.IsDestructiveCommand(cmdStr) {
-			return toolErr("blocked by System 0 destructive command guardrail")
+		if roomID == "" {
+			return toolErr("room_id is required")
 		}
 		rm, err := st.GetRoom(ctx, roomID)
 		if err != nil {
 			return toolErr("get room %s: %v", roomID, err)
+		}
+		runID := strArg(args, "run_id")
+		if runID == "" {
+			if lr, lerr := st.GetLatestRunByRoom(ctx, roomID); lerr == nil {
+				runID = lr.ID
+			}
 		}
 		cwd := rm.WorktreePath
 		if cwd == "" {
 			cwd = rm.RepoPath
 		}
 		to := time.Duration(intArg(args, "timeout_sec", 120)) * time.Second
+
+		if rawSteps, hasSteps := args["steps"]; hasSteps && rawSteps != nil {
+			rawBytes, merr := json.Marshal(rawSteps)
+			if merr != nil {
+				return toolErr("encode steps: %v", merr)
+			}
+			var steps []gate.GuardedStep
+			if uerr := json.Unmarshal(rawBytes, &steps); uerr != nil {
+				return toolErr("decode steps: %v", uerr)
+			}
+			if len(steps) == 0 {
+				return toolErr("steps cannot be empty; provide steps or command")
+			}
+			startedAt := time.Now().UTC()
+			res, cerr := gate.NewCommandGateRunner().RunChain(ctx, steps, cwd, to, nil, func(c string) error {
+				if playbook.IsDestructiveCommand(c) {
+					return fmt.Errorf("blocked by System 0 destructive command guardrail: %s", c)
+				}
+				return nil
+			})
+			if cerr != nil {
+				return toolErr("%v", cerr)
+			}
+			endedAt := time.Now().UTC()
+			if runID != "" {
+				status := domain.SpanStatusOK
+				if !res.Passed {
+					status = domain.SpanStatusError
+				}
+				_ = st.InsertTraceSpan(ctx, &domain.TraceSpan{
+					TraceID:    runID,
+					RunID:      runID,
+					RoomID:     roomID,
+					SpanKind:   domain.SpanKindSystem0Gate,
+					Name:       "mcp_gate:chain",
+					Status:     status,
+					StartedAt:  startedAt.Format(time.RFC3339Nano),
+					EndedAt:    endedAt.Format(time.RFC3339Nano),
+					DurationMs: res.TotalDurationMs,
+					Attributes: map[string]any{
+						"mode":             "guarded_chain",
+						"stepsPlanned":     res.StepsPlanned,
+						"stepsExecuted":    res.StepsExecuted,
+						"stepsPassed":      res.StepsPassed,
+						"bypassedLlmCalls": res.BypassedLLMCalls,
+						"chainSha256":      res.ChainSHA256,
+						"stoppedAtStep":    res.StoppedAtStep,
+					},
+					ErrorMessage: res.StopReason,
+				})
+			}
+
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "System 0 Guarded Chain (%d/%d passed, bypassed %d LLM calls, %dms):\n\n",
+				res.StepsPassed, res.StepsPlanned, res.BypassedLLMCalls, res.TotalDurationMs)
+			sb.WriteString("| Step | Exit | Status | Duration | Notes |\n| :--- | ---: | :--- | ---: | :--- |\n")
+			for _, rc := range res.Receipts {
+				stLabel := "PASS"
+				if !rc.Passed {
+					stLabel = "FAIL"
+				}
+				note := rc.GuardReason
+				if note == "" {
+					note = "`" + rc.ReceiptSHA256[:12] + "`"
+				}
+				fmt.Fprintf(&sb, "| `%s` | %d | %s | %dms | %s |\n", rc.StepID, rc.ExitCode, stLabel, rc.DurationMs, note)
+			}
+			msg := &domain.RoomMessage{
+				RoomID: roomID, RunID: runID, MessageKind: domain.MsgKindGateResult, ActorID: "act_sys_0",
+				AuthorBadge: "MCP Gate Chain",
+				SummaryMD:   sb.String(),
+				CreatedVia:  "mcp",
+			}
+			_ = st.AddMessage(ctx, msg)
+			s.emitSSE(domain.SSEEvent{Type: "room.message", RoomID: roomID, Payload: msg})
+			return toolJSON(res)
+		}
+
+		cmdStr := strArg(args, "command")
+		if cmdStr == "" {
+			return toolErr("command or steps is required")
+		}
+		if playbook.IsDestructiveCommand(cmdStr) {
+			return toolErr("blocked by System 0 destructive command guardrail")
+		}
+		startedAt := time.Now().UTC()
 		res := gate.NewCommandGateRunner().Run(ctx, cmdStr, cwd, to, nil)
+		endedAt := time.Now().UTC()
+		if runID != "" {
+			status := domain.SpanStatusOK
+			errMsg := ""
+			if res.ExitCode != 0 || res.TimedOut {
+				status = domain.SpanStatusError
+				errMsg = fmt.Sprintf("exit=%d", res.ExitCode)
+			}
+			_ = st.InsertTraceSpan(ctx, &domain.TraceSpan{
+				TraceID:      runID,
+				RunID:        runID,
+				RoomID:       roomID,
+				SpanKind:     domain.SpanKindSystem0Gate,
+				Name:         "mcp_gate:single",
+				Status:       status,
+				StartedAt:    startedAt.Format(time.RFC3339Nano),
+				EndedAt:      endedAt.Format(time.RFC3339Nano),
+				DurationMs:   res.DurationMs,
+				Attributes:   map[string]any{"mode": "single", "command": cmdStr},
+				ErrorMessage: errMsg,
+			})
+		}
 		msg := &domain.RoomMessage{
-			RoomID: roomID, MessageKind: domain.MsgKindGateResult, ActorID: "act_sys_0",
+			RoomID: roomID, RunID: runID, MessageKind: domain.MsgKindGateResult, ActorID: "act_sys_0",
 			AuthorBadge: "MCP Gate",
 			SummaryMD:   fmt.Sprintf("System 0 Gate `%s` exit=%d (%dms)", cmdStr, res.ExitCode, res.DurationMs),
 			CreatedVia:  "mcp",

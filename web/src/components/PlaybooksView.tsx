@@ -1,7 +1,8 @@
 import React, { useState } from "react";
-import { PanelLeft, Workflow, X } from "lucide-react";
+import { BarChart3, PanelLeft, Workflow, X } from "lucide-react";
 import type { Playbook } from "../types";
 import type { PlaybookGraphMode } from "../lib/playbookGraph";
+import { PlaybookEfficiencyPanel } from "./PlaybookEfficiencyPanel";
 import { PlaybookFlowCanvas, type CanvasSelection } from "./PlaybookFlowCanvas";
 import { PlaybookInspectorSidebar } from "./PlaybookInspectorSidebar";
 
@@ -9,6 +10,7 @@ export const PlaybooksView: React.FC<{
   playbooks: Playbook[];
 }> = ({ playbooks }) => {
   const [selectedId, setSelectedId] = useState<string>(playbooks[0]?.id ?? "");
+  const [viewTab, setViewTab] = useState<"dag" | "efficiency">("dag");
   const [graphMode, setGraphMode] = useState<PlaybookGraphMode>("workflow");
   const [selection, setSelection] = useState<CanvasSelection | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -113,25 +115,57 @@ export const PlaybooksView: React.FC<{
               ) : null}
             </div>
 
-            <span className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[11px] font-mono text-[var(--fg-muted)] self-start sm:self-auto shrink-0">
-              Launch via agy CLI / ao MCP
-            </span>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+              <div className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewTab("dag")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 min-h-[28px] rounded text-[11.5px] font-medium cursor-pointer ${
+                    viewTab === "dag"
+                      ? "bg-[var(--bg-elevated)] text-[var(--fg-strong)] shadow-[var(--shadow-border-subtle)]"
+                      : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  }`}
+                >
+                  <Workflow className="w-3.5 h-3.5" />
+                  DAG &amp; Topology
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewTab("efficiency")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 min-h-[28px] rounded text-[11.5px] font-medium cursor-pointer ${
+                    viewTab === "efficiency"
+                      ? "bg-[var(--bg-elevated)] text-[var(--fg-strong)] shadow-[var(--shadow-border-subtle)]"
+                      : "text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  Efficiency
+                </button>
+              </div>
+              <span className="hidden md:inline-flex px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[11px] font-mono text-[var(--fg-muted)]">
+                Launch via agy CLI / ao MCP
+              </span>
+            </div>
           </div>
 
-          <div className="flex-1 flex min-w-0 min-h-0 relative">
-            <PlaybookFlowCanvas
-              playbook={selected}
-              mode={graphMode}
-              onModeChange={setGraphMode}
-              selection={selection}
-              onSelect={setSelection}
-            />
-            <PlaybookInspectorSidebar
-              playbook={selected}
-              selection={selection}
-              onClose={() => setSelection(null)}
-            />
-          </div>
+          {viewTab === "efficiency" ? (
+            <PlaybookEfficiencyPanel playbookId={selected.id} playbookName={selected.name} />
+          ) : (
+            <div className="flex-1 flex min-w-0 min-h-0 relative">
+              <PlaybookFlowCanvas
+                playbook={selected}
+                mode={graphMode}
+                onModeChange={setGraphMode}
+                selection={selection}
+                onSelect={setSelection}
+              />
+              <PlaybookInspectorSidebar
+                playbook={selected}
+                selection={selection}
+                onClose={() => setSelection(null)}
+              />
+            </div>
+          )}
         </div>
       ) : (
         <div className="flex-1 flex items-center justify-center text-[13px] text-[var(--fg-muted)]">

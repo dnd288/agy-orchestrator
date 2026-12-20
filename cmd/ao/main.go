@@ -28,6 +28,8 @@ func main() {
 		err = runTask(args)
 	case "trace":
 		err = runTrace(args)
+	case "analyze":
+		err = runAnalyze(args)
 	case "doctor":
 		err = runDoctor(args)
 	case "-h", "--help", "help":
@@ -54,5 +56,6 @@ Usage:
   ao import-workmesh <workmesh-playbook.yaml> [--out <ao-playbook.yaml>]
   ao run --playbook <id> --title <task> [--repo <path>] [--prompt <text>]
   ao trace <roomId> [--run <runId>]
+  ao analyze --playbook <id> [--limit 30] [--json]
   ao doctor`)
 }

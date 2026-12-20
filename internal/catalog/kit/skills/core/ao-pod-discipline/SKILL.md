@@ -17,7 +17,7 @@ Every Antigravity session running inside an `ao` Execution Pod operates under **
 
 3. **Governance Reporting via `ao` MCP**:
    - Persist key deliverables with `ao_write_artifact`.
-   - Use 0-token System 0 checks via `ao_run_gate` before finalizing.
+   - Use 0-token System 0 checks via `ao_run_gate` before finalizing; for sequential compile/test/smoke checks, pass a single `steps` Guarded Chain (`[{id, command, guard: {exit_code, stdout_contains, stderr_empty, json_equals}}]`) to bypass redundant model turns at 0 LLM tokens.
    - Remember: Go System 0 will independently re-run `verify_commands` on `HEAD` (Zero-Trust Verify), so leave the tree compiling, clean, and tested.
 
 4. **Grounded Facts Only (Zero `[ev:...]` Spam)**:

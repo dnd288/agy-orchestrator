@@ -159,6 +159,34 @@ stages:
 		t.Fatalf("expected GATE_PASS in ao_run_gate output: %s", gateTxt)
 	}
 
+	run := domain.Run{RoomID: attData.Room.ID, TriggerKind: domain.TriggerManualStage, Status: domain.RunCompleted}
+	_ = st.CreateRun(context.Background(), &run)
+	chainResp := callMCP(t, srv, 51, "tools/call", map[string]any{
+		"name": "ao_run_gate",
+		"arguments": map[string]any{
+			"room_id": attData.Room.ID,
+			"run_id":  run.ID,
+			"steps": []map[string]any{
+				{"id": "step_a", "command": `echo '{"ok":true}'`, "guard": map[string]any{"json_equals": map[string]any{"ok": true}}},
+				{"id": "step_b", "command": "echo CHAIN_PASS", "guard": map[string]any{"stdout_contains": "CHAIN_PASS"}},
+			},
+		},
+	})
+	chainTxt := chainResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(chainTxt, `"bypassedLlmCalls": 1`) || !strings.Contains(chainTxt, `"stepsPassed": 2`) {
+		t.Fatalf("expected Guarded Chain bypassedLlmCalls=1 & stepsPassed=2, got: %s", chainTxt)
+	}
+	spans, _ := st.ListTraceSpansByRun(context.Background(), run.ID)
+	foundChainSpan := false
+	for _, sp := range spans {
+		if sp.Name == "mcp_gate:chain" && sp.SpanKind == domain.SpanKindSystem0Gate {
+			foundChainSpan = true
+		}
+	}
+	if !foundChainSpan {
+		t.Fatalf("expected persisted mcp_gate:chain TraceSpan, got %+v", spans)
+	}
+
 	_, _ = eng.SteerRoom(context.Background(), attData.Room.ID, "focus on tests")
 	pollResp := callMCP(t, srv, 6, "tools/call", map[string]any{
 		"name":      "ao_poll_steer",

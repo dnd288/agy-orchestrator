@@ -90,7 +90,8 @@ func (s *Server) studioToolSpecs() []toolSpec {
 		},
 		{Name: "ao_get_room", Description: "Fetch complete Room state including PodTickets, GuardrailReports, HITLCheckpoints, Messages, Artifacts, and Findings.", InputSchema: map[string]any{"type": "object", "required": []string{"room_id"}, "properties": map[string]any{"room_id": map[string]any{"type": "string"}}}},
 		{Name: "ao_list_rooms", Description: "List War-Rooms.", InputSchema: map[string]any{"type": "object"}},
-		{Name: "ao_analyze_run", Description: "Analyze run trace spans & Guardrail KPIs (bottlenecks, retries, guardrail blocks, token/cost).", InputSchema: map[string]any{"type": "object", "required": []string{"room_id"}, "properties": map[string]any{"room_id": map[string]any{"type": "string"}, "run_id": map[string]any{"type": "string"}}}},
+		{Name: "ao_analyze_run", Description: "Analyze run trace spans & Guardrail KPIs (bottlenecks, retries, guardrail blocks, token/cost, bypassed LLM calls).", InputSchema: map[string]any{"type": "object", "required": []string{"room_id"}, "properties": map[string]any{"room_id": map[string]any{"type": "string"}, "run_id": map[string]any{"type": "string"}}}},
+		{Name: "ao_analyze_playbook", Description: "Aggregate cross-run token efficiency, cache hit rate, retry waste, bypassed LLM calls, per-role breakdown, and tuning hints for a playbook.", InputSchema: map[string]any{"type": "object", "required": []string{"playbook_id"}, "properties": map[string]any{"playbook_id": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}}}},
 		{Name: "ao_get_run_trace", Description: "Fetch raw TraceSpans waterfall for a room run.", InputSchema: map[string]any{"type": "object", "required": []string{"room_id"}, "properties": map[string]any{"room_id": map[string]any{"type": "string"}, "run_id": map[string]any{"type": "string"}}}},
 	}
 }
@@ -344,6 +345,18 @@ func (s *Server) dispatchStudioTool(ctx context.Context, name string, args map[s
 		rm, _ := s.opts.Store.GetRoom(ctx, roomID)
 		spans, _ := s.opts.Store.ListTraceSpansByRun(ctx, run.ID)
 		return toolJSON(telemetry.AnalyzeRunTrace(run, rm.PlaybookID, spans))
+
+	case "ao_analyze_playbook":
+		pbID := strArg(args, "playbook_id")
+		if pbID == "" {
+			return toolErr("playbook_id is required")
+		}
+		limit := intArg(args, "limit", 30)
+		rep, err := telemetry.BuildPlaybookEfficiencyReport(ctx, s.opts.Store, pbID, limit)
+		if err != nil {
+			return toolErr("analyze playbook: %v", err)
+		}
+		return toolJSON(rep)
 
 	case "ao_get_run_trace":
 		roomID := strArg(args, "room_id")

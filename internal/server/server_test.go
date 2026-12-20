@@ -247,4 +247,19 @@ func TestServerHealthPlaybooksSteerAndMCP(t *testing.T) {
 		t.Fatalf("DELETE /api/playbooks failed: err=%v resp=%+v", err, delResp)
 	}
 	_ = delResp.Body.Close()
+
+	// 8. Cross-run Playbook Efficiency endpoint
+	effResp, err := http.Get(ts.URL + "/api/playbooks/controlled-feature-factory/efficiency?limit=10")
+	if err != nil || effResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/playbooks/{id}/efficiency failed: err=%v resp=%+v", err, effResp)
+	}
+	var effPayload domain.PlaybookEfficiencyReport
+	if err := json.NewDecoder(effResp.Body).Decode(&effPayload); err != nil {
+		_ = effResp.Body.Close()
+		t.Fatalf("decode /efficiency: %v", err)
+	}
+	_ = effResp.Body.Close()
+	if effPayload.PlaybookID != "controlled-feature-factory" || effPayload.RoomsAnalyzed < 1 {
+		t.Fatalf("unexpected playbook efficiency report: %+v", effPayload)
+	}
 }

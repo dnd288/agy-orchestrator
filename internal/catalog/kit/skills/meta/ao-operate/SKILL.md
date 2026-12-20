@@ -15,9 +15,9 @@ description: Launch, attach, live-steer, inspect guardrails, resolve HITL checkp
 
 ## Post-Run Trace & Guardrail Audit
 After any run completes or fails:
-1. Call `ao_analyze_run` and `ao_get_run_trace`.
+1. Call `ao_analyze_run`, `ao_get_run_trace`, and `ao_analyze_playbook` (for cross-run `Tokens/task (k)`, waste tokens, bypassed LLM calls, and role bottleneck trends across rooms).
 2. Inspect:
    - **Guardrail Blocks**: scope violations rolled back by System 0 or failed Zero-Trust `verify_commands`.
    - **Waste Spans & Retries**: repeated Pod failures or tight timeouts.
-   - **Model ROI & Subagent Fan-Out**: check whether parallel splits in `workflow`/`swarm` pods actually reduced wall time.
-3. Propose targeted tightening (split disjoint `allowed_paths`, raise/lower `max_subagents`, swap reviewer model) and update `.ao/playbook.yaml`.
+   - **Model ROI & Subagent Fan-Out**: check whether parallel splits in `workflow`/`swarm` pods actually reduced wall time, and whether slow multi-command checks can move into `ao_run_gate` Guarded Chains (`steps`).
+3. Propose targeted tightening (split disjoint `allowed_paths`, raise/lower `max_subagents`, swap reviewer or Gemini Helium executor model) and update `.ao/playbook.yaml`.

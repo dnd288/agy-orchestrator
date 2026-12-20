@@ -4,6 +4,7 @@ import type {
   ArchetypeSpec,
   DiffResult,
   Playbook,
+  PlaybookEfficiencyReport,
   Room,
   RoomDetail,
   SettingsPayload,
@@ -46,6 +47,10 @@ export const api = {
     }>("/api/health"),
   playbooks: (repoPath?: string) =>
     req<{ playbooks: Playbook[] }>(`/api/playbooks${repoPath ? `?repo_path=${encodeURIComponent(repoPath)}` : ""}`),
+  playbookEfficiency: (playbookId: string, limit = 30) =>
+    req<PlaybookEfficiencyReport>(
+      `/api/playbooks/${encodeURIComponent(playbookId)}/efficiency?limit=${encodeURIComponent(String(limit))}`
+    ),
   rooms: () => req<{ rooms: Room[] }>("/api/rooms"),
   getRoom: (id: string) => req<RoomDetail>(`/api/rooms/${encodeURIComponent(id)}`),
   diff: (roomId: string, artifact?: string) =>

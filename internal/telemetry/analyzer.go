@@ -70,11 +70,17 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 		}
 
 		switch sp.SpanKind {
-		case domain.SpanKindSystem0Gate, domain.SpanKindSystem0Watch:
+		case domain.SpanKindSystem0Gate:
 			kpis.System0GateCount++
+			kpis.BypassedLLMCalls += 1 + attrInt(sp.Attributes, "bypassedLlmCalls")
+			sys01SpanIDs = append(sys01SpanIDs, sp.ID)
+		case domain.SpanKindSystem0Watch:
+			kpis.System0GateCount++
+			kpis.BypassedLLMCalls++
 			sys01SpanIDs = append(sys01SpanIDs, sp.ID)
 		case domain.SpanKindSystem1Router, domain.SpanKindSystem1HITLTriage:
 			kpis.System1FastHops++
+			kpis.BypassedLLMCalls++
 			sys01SpanIDs = append(sys01SpanIDs, sp.ID)
 		case domain.SpanKindLeadRound:
 			kpis.LeadRoundsCount++
@@ -82,6 +88,7 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 			kpis.ToolCallsCount++
 		case domain.SpanKindGuardrail:
 			kpis.System0GateCount++
+			kpis.BypassedLLMCalls++
 			if sp.Status == domain.SpanStatusError {
 				kpis.GuardrailBlockCount++
 				guardrailSpanIDs = append(guardrailSpanIDs, sp.ID)
@@ -156,9 +163,8 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 	if ttftCount > 0 {
 		kpis.AvgTTFTMs = round2(float64(ttftSum) / float64(ttftCount))
 	}
-	if kpis.TotalInputTokens > 0 {
-		kpis.CacheHitRate = round4(float64(kpis.TotalCachedInputTokens) / float64(kpis.TotalInputTokens))
-	}
+	kpis.TotalTokens = kpis.TotalInputTokens + kpis.TotalOutputTokens
+	kpis.CacheHitRate = computeCacheHitRate(kpis.TotalInputTokens, kpis.TotalCachedInputTokens)
 	kpis.TotalCostUSD = round6(kpis.TotalCostUSD)
 	kpis.WasteCostUSD = round6(kpis.WasteCostUSD)
 	analysis.KPIs = kpis
@@ -218,9 +224,9 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 		analysis.Bottlenecks = append(analysis.Bottlenecks, domain.TraceBottleneck{
 			Code:       "SYSTEM01_SAVINGS",
 			Severity:   "info",
-			Title:      fmt.Sprintf("System 0/1 enforced %d gates & fast routes", kpis.System0GateCount+kpis.System1FastHops),
-			Detail:     "Zero-token deterministic guardrails and fast System 1 routing governed Pod transitions cleanly.",
-			Suggestion: "Keep objective checks inside System 0 verify_commands.",
+			Title:      fmt.Sprintf("System 0/1 enforced %d gates & bypassed %d LLM call(s)", kpis.System0GateCount+kpis.System1FastHops, kpis.BypassedLLMCalls),
+			Detail:     "Zero-token deterministic guardrails, guarded chains, and fast System 1 routing governed Pod transitions cleanly.",
+			Suggestion: "Keep objective checks inside System 0 verify_commands and multi-step ao_run_gate chains.",
 			SpanIDs:    sys01SpanIDs,
 		})
 	}
@@ -279,3 +285,42 @@ func ExportChromeTrace(spans []domain.TraceSpan) []map[string]any {
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
 func round6(v float64) float64 { return math.Round(v*1000000) / 1000000 }
+
+func computeCacheHitRate(inputTokens, cachedTokens int64) float64 {
+	if cachedTokens <= 0 {
+		return 0
+	}
+	denom := inputTokens
+	if cachedTokens > inputTokens {
+		// Handle runtimes (e.g. agy stream-json) reporting cached read tokens separately from uncached input tokens.
+		denom = inputTokens + cachedTokens
+	}
+	if denom <= 0 {
+		return 0
+	}
+	rate := float64(cachedTokens) / float64(denom)
+	if rate > 1 {
+		rate = 1
+	}
+	return round4(rate)
+}
+
+func attrInt(attrs map[string]any, key string) int {
+	if len(attrs) == 0 {
+		return 0
+	}
+	raw, ok := attrs[key]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch v := raw.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return 0
+	}
+}

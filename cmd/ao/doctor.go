@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agy-orchestrator/internal/config"
@@ -108,8 +110,63 @@ func runTrace(args []string) error {
 	rm, _ := st.GetRoom(context.Background(), roomID)
 	spans, _ := st.ListTraceSpansByRun(context.Background(), rid)
 	an := telemetry.AnalyzeRunTrace(r, rm.PlaybookID, spans)
-	fmt.Printf("Run %s (%s) — WallTime=%dms, Speedup=%.2fx, Tokens=%d in / %d out, GuardrailBlocks=%d\n",
-		an.RunID, an.RunStatus, an.KPIs.WallTimeMs, an.KPIs.ParallelSpeedup, an.KPIs.TotalInputTokens, an.KPIs.TotalOutputTokens, an.KPIs.GuardrailBlockCount)
+	fmt.Printf("Run %s (%s) — WallTime=%dms, Speedup=%.2fx, Tokens=%d in / %d out, BypassedLLM=%d, GuardrailBlocks=%d\n",
+		an.RunID, an.RunStatus, an.KPIs.WallTimeMs, an.KPIs.ParallelSpeedup, an.KPIs.TotalInputTokens, an.KPIs.TotalOutputTokens, an.KPIs.BypassedLLMCalls, an.KPIs.GuardrailBlockCount)
+	return nil
+}
+
+func runAnalyze(args []string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("analyze", flag.ContinueOnError)
+	pbID := fs.String("playbook", "", "Playbook ID")
+	limit := fs.Int("limit", 30, "Max recent runs to analyze")
+	jsonOut := fs.Bool("json", false, "Emit JSON report")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*pbID) == "" && fs.NArg() > 0 {
+		*pbID = fs.Arg(0)
+	}
+	if strings.TrimSpace(*pbID) == "" {
+		return fmt.Errorf("usage: ao analyze --playbook <id> [--limit 30] [--json]")
+	}
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	rep, err := telemetry.BuildPlaybookEfficiencyReport(context.Background(), st, strings.TrimSpace(*pbID), *limit)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("Playbook Efficiency: %s\n", rep.PlaybookID)
+	fmt.Printf("  Rooms / Runs:     %d rooms / %d runs (%d completed, %d failed, %.1f%% success)\n",
+		rep.RoomsAnalyzed, rep.RunsAnalyzed, rep.CompletedRuns, rep.FailedRuns, rep.SuccessRate*100)
+	fmt.Printf("  Tokens / Task:    %.2fk avg (median %.2fk, cache hit %.1f%%, waste %.1f%%)\n",
+		rep.AvgTokensPerTaskK, rep.MedianTokensPerTask/1000.0, rep.AvgCacheHitRate*100, rep.WasteTokenPct)
+	fmt.Printf("  Avg Wall Time:    %dms · Retries=%d · GuardrailBlocks=%d · BypassedLLM=%d\n",
+		rep.AvgWallTimeMs, rep.TotalRetries, rep.TotalGuardrailBlocks, rep.TotalBypassedLLMCalls)
+	if len(rep.ByRole) > 0 {
+		fmt.Println("  By Role:")
+		for _, r := range rep.ByRole {
+			fmt.Printf("    - @%-18s exec=%-2d err=%-2d share=%5.1f%% avgTok=%-7d avgDur=%dms\n",
+				r.RoleID, r.Executions, r.ErrorCount, r.TokenSharePct, r.AvgTotalTokens, r.AvgDurationMs)
+		}
+	}
+	if len(rep.Recommendations) > 0 {
+		fmt.Println("  Optimization Hints:")
+		for _, h := range rep.Recommendations {
+			fmt.Printf("    [%s] %s — %s\n", strings.ToUpper(h.Severity), h.Title, h.Suggestion)
+		}
+	}
 	return nil
 }
 

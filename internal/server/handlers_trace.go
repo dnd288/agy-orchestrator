@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
 
 	"agy-orchestrator/internal/domain"
 	"agy-orchestrator/internal/telemetry"
@@ -42,6 +44,21 @@ func (s *Server) handleAnalyzeRunTrace(w http.ResponseWriter, r *http.Request) {
 	rm, _ := s.store.GetRoom(r.Context(), roomID)
 	spans, _ := s.store.ListTraceSpansByRun(r.Context(), runID)
 	writeJSON(w, http.StatusOK, telemetry.AnalyzeRunTrace(run, rm.PlaybookID, spans))
+}
+
+func (s *Server) handlePlaybookEfficiency(w http.ResponseWriter, r *http.Request) {
+	pbID := strings.TrimSpace(r.PathValue("id"))
+	if pbID == "" {
+		writeError(w, http.StatusBadRequest, "playbook id required")
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	rep, err := telemetry.BuildPlaybookEfficiencyReport(r.Context(), s.store, pbID, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
 }
 
 func (s *Server) handleExportRunTrace(w http.ResponseWriter, r *http.Request) {

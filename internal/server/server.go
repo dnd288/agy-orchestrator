@@ -85,6 +85,7 @@ func (s *Server) registerRoutes() {
 	// System, Settings & Catalog
 	m.HandleFunc("GET /api/health", s.handleHealth)
 	m.HandleFunc("GET /api/playbooks", s.handlePlaybooks)
+	m.HandleFunc("GET /api/playbooks/{id}/efficiency", s.handlePlaybookEfficiency)
 	m.HandleFunc("POST /api/playbooks", s.handleUpsertPlaybook)
 	m.HandleFunc("PUT /api/playbooks/{id}", s.handleUpsertPlaybook)
 	m.HandleFunc("DELETE /api/playbooks/{id}", s.handleDeletePlaybook)

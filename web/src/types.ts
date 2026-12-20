@@ -409,13 +409,91 @@ export interface TraceKPIs {
   cacheHitRate: number;
   totalInputTokens: number;
   totalOutputTokens: number;
+  totalTokens?: number;
   totalCostUsd: number;
   retryCount: number;
   guardrailBlockCount: number;
   system0GateCount: number;
   system1FastHops: number;
+  bypassedLlmCalls?: number;
   errorSpanCount: number;
   spanCount: number;
+}
+
+export interface PlaybookRoleEfficiency {
+  roleId: string;
+  models?: string[];
+  executions: number;
+  errorCount: number;
+  retryRate: number;
+  avgDurationMs: number;
+  totalDurationMs: number;
+  avgInputTokens: number;
+  avgCachedTokens: number;
+  avgOutputTokens: number;
+  avgTotalTokens: number;
+  tokenSharePct: number;
+  wasteTokens: number;
+  wasteDurationMs: number;
+  totalCostUsd: number;
+}
+
+export interface PlaybookRunSummary {
+  roomId: string;
+  roomTitle: string;
+  runId: string;
+  status: string;
+  startedAt: string;
+  wallTimeMs: number;
+  totalTokens: number;
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  cacheHitRate: number;
+  wasteTokens: number;
+  retries: number;
+  guardrailBlocks: number;
+  bypassedLlmCalls: number;
+  costUsd: number;
+}
+
+export interface PlaybookOptimizationHint {
+  code: string;
+  severity: string;
+  title: string;
+  detail: string;
+  suggestion: string;
+  roleId?: string;
+  impactPct?: number;
+}
+
+export interface PlaybookEfficiencyReport {
+  playbookId: string;
+  roomsAnalyzed: number;
+  runsAnalyzed: number;
+  completedRuns: number;
+  failedRuns: number;
+  successRate: number;
+  avgTokensPerTask: number;
+  medianTokensPerTask: number;
+  avgTokensPerTaskK: number;
+  avgCachedTokensPerTask: number;
+  avgCacheHitRate: number;
+  avgWallTimeMs: number;
+  totalInputTokens: number;
+  totalCachedTokens: number;
+  totalOutputTokens: number;
+  totalWasteTokens: number;
+  wasteTokenPct: number;
+  totalCostUsd: number;
+  totalRetries: number;
+  totalGuardrailBlocks: number;
+  totalSystem0Gates: number;
+  totalSystem1Hops: number;
+  totalBypassedLlmCalls: number;
+  byRole: PlaybookRoleEfficiency[];
+  recentRuns: PlaybookRunSummary[];
+  recommendations: PlaybookOptimizationHint[];
 }
 
 export interface TraceAnalysis {

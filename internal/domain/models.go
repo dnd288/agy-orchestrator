@@ -628,6 +628,7 @@ type TraceKPIs struct {
 	CacheHitRate           float64 `json:"cacheHitRate"`
 	TotalOutputTokens      int64   `json:"totalOutputTokens"`
 	TotalReasoningTokens   int64   `json:"totalReasoningTokens"`
+	TotalTokens            int64   `json:"totalTokens"`
 	TotalCostUSD           float64 `json:"totalCostUsd"`
 	RetryCount             int     `json:"retryCount"`
 	FallbackCount          int     `json:"fallbackCount"`
@@ -636,6 +637,7 @@ type TraceKPIs struct {
 	WasteCostUSD           float64 `json:"wasteCostUsd"`
 	System0GateCount       int     `json:"system0GateCount"`
 	System1FastHops        int     `json:"system1FastHops"`
+	BypassedLLMCalls       int     `json:"bypassedLlmCalls"`
 	LeadRoundsCount        int     `json:"leadRoundsCount"`
 	ToolCallsCount         int     `json:"toolCallsCount"`
 	ErrorSpanCount         int     `json:"errorSpanCount"`
@@ -696,4 +698,80 @@ type TraceComparison struct {
 	ErrorSpans   TraceMetricDelta `json:"errorSpans"`
 	Verdict      string           `json:"verdict"`
 	Highlights   []string         `json:"highlights"`
+}
+
+type PlaybookRoleEfficiency struct {
+	RoleID          string   `json:"roleId"`
+	Models          []string `json:"models,omitempty"`
+	Executions      int      `json:"executions"`
+	ErrorCount      int      `json:"errorCount"`
+	RetryRate       float64  `json:"retryRate"`
+	AvgDurationMs   int64    `json:"avgDurationMs"`
+	TotalDurationMs int64    `json:"totalDurationMs"`
+	AvgInputTokens  int64    `json:"avgInputTokens"`
+	AvgCachedTokens int64    `json:"avgCachedTokens"`
+	AvgOutputTokens int64    `json:"avgOutputTokens"`
+	AvgTotalTokens  int64    `json:"avgTotalTokens"`
+	TokenSharePct   float64  `json:"tokenSharePct"`
+	WasteTokens     int64    `json:"wasteTokens"`
+	WasteDurationMs int64    `json:"wasteDurationMs"`
+	TotalCostUSD    float64  `json:"totalCostUsd"`
+}
+
+type PlaybookRunSummary struct {
+	RoomID          string  `json:"roomId"`
+	RoomTitle       string  `json:"roomTitle"`
+	RunID           string  `json:"runId"`
+	Status          string  `json:"status"`
+	StartedAt       string  `json:"startedAt"`
+	WallTimeMs      int64   `json:"wallTimeMs"`
+	TotalTokens     int64   `json:"totalTokens"`
+	InputTokens     int64   `json:"inputTokens"`
+	CachedTokens    int64   `json:"cachedTokens"`
+	OutputTokens    int64   `json:"outputTokens"`
+	CacheHitRate    float64 `json:"cacheHitRate"`
+	WasteTokens     int64   `json:"wasteTokens"`
+	Retries         int     `json:"retries"`
+	GuardrailBlocks int     `json:"guardrailBlocks"`
+	BypassedLLM     int     `json:"bypassedLlmCalls"`
+	CostUSD         float64 `json:"costUsd"`
+}
+
+type PlaybookOptimizationHint struct {
+	Code       string  `json:"code"`
+	Severity   string  `json:"severity"` // high | medium | info
+	Title      string  `json:"title"`
+	Detail     string  `json:"detail"`
+	Suggestion string  `json:"suggestion"`
+	RoleID     string  `json:"roleId,omitempty"`
+	ImpactPct  float64 `json:"impactPct,omitempty"`
+}
+
+type PlaybookEfficiencyReport struct {
+	PlaybookID             string                     `json:"playbookId"`
+	RoomsAnalyzed          int                        `json:"roomsAnalyzed"`
+	RunsAnalyzed           int                        `json:"runsAnalyzed"`
+	CompletedRuns          int                        `json:"completedRuns"`
+	FailedRuns             int                        `json:"failedRuns"`
+	SuccessRate            float64                    `json:"successRate"`
+	AvgTokensPerTask       float64                    `json:"avgTokensPerTask"`
+	MedianTokensPerTask    float64                    `json:"medianTokensPerTask"`
+	AvgTokensPerTaskK      float64                    `json:"avgTokensPerTaskK"`
+	AvgCachedTokensPerTask float64                    `json:"avgCachedTokensPerTask"`
+	AvgCacheHitRate        float64                    `json:"avgCacheHitRate"`
+	AvgWallTimeMs          int64                      `json:"avgWallTimeMs"`
+	TotalInputTokens       int64                      `json:"totalInputTokens"`
+	TotalCachedTokens      int64                      `json:"totalCachedTokens"`
+	TotalOutputTokens      int64                      `json:"totalOutputTokens"`
+	TotalWasteTokens       int64                      `json:"totalWasteTokens"`
+	WasteTokenPct          float64                    `json:"wasteTokenPct"`
+	TotalCostUSD           float64                    `json:"totalCostUsd"`
+	TotalRetries           int                        `json:"totalRetries"`
+	TotalGuardrailBlocks   int                        `json:"totalGuardrailBlocks"`
+	TotalSystem0Gates      int                        `json:"totalSystem0Gates"`
+	TotalSystem1Hops       int                        `json:"totalSystem1Hops"`
+	TotalBypassedLLMCalls  int                        `json:"totalBypassedLlmCalls"`
+	ByRole                 []PlaybookRoleEfficiency   `json:"byRole"`
+	RecentRuns             []PlaybookRunSummary       `json:"recentRuns"`
+	Recommendations        []PlaybookOptimizationHint `json:"recommendations"`
 }
