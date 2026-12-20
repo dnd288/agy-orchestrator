@@ -95,12 +95,12 @@ If System 0 passes, Go gathers read-only evidence (`SHARED_CONTEXT.md`, `.agents
 
 - Every resolution is persisted to **`hitl_resolutions`** (`resolved_by`: `SYSTEM0_ESCALATED | SYSTEM1_AUTO | HUMAN`, `confidence`, `evidence_quote`, `risk_reason`, `overridden_by_human`).
 - On `SYSTEM1_AUTO`, `ao` returns `{ status: "auto_answered", answer, confidence, evidenceQuote }` to the Pod and broadcasts **`hitl.auto_answered`** to the Web UI **`HitlAutoResolvedPanel`**.
-- The human operator can click **Override & Pause** at any time (`POST /api/rooms/{id}/hitl/resolutions/{resId}/override`), which marks `overridden_by_human = 1`, emits **`hitl.overridden`**, cancels the active Pod run immediately, and creates a `WAITING_HITL` checkpoint for explicit correction.
+- The human operator can override an auto-answered decision at any time via `POST /api/rooms/{id}/hitl/resolutions/{resId}/override`, which marks `overridden_by_human = 1`, emits **`hitl.overridden`**, cancels the active Pod run immediately, and creates a `WAITING_HITL` checkpoint for explicit correction.
 
 ### Path A: Inline & Suspend MCP Tool (`ao_request_hitl` / `ao_ask_human`)
 
 1. When escalated to human review, `HITLCoordinator` caps `wait_sec` to **`min(wait_sec, 55s)`** (default **`45s`**), creates a `WAITING_HITL` `hitl_checkpoints` row, updates room status to `WAITING_HITL`, and broadcasts `hitl.requested` + `room.status` over SSE.
-2. **If you approve within the wait window** in the Web UI (`POST /api/rooms/{id}/decisions`): `waitLoop` unblocks immediately and returns `{ status: "approved" | "rejected", decision, note }` inline to the still-running Pod.
+2. **If you approve within the wait window** (`POST /api/rooms/{id}/decisions`): `waitLoop` unblocks immediately and returns `{ status: "approved" | "rejected", decision, note }` inline to the still-running Pod.
 3. **If the wait window expires**: `ao_request_hitl` / `ao_ask_human` updates `Run.ResumeCursor` (`PausedAtHitlID`, `PausedConvID`) and returns:
    ```json
    {

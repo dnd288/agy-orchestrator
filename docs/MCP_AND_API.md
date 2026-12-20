@@ -1,6 +1,6 @@
 # MCP & HTTP API Reference
 
-`ao` exposes **33 MCP tools**, **3 MCP resources**, **1 MCP prompt** (over Streamable HTTP `POST /mcp` and `ao mcp` stdio), plus **37 REST/SSE HTTP endpoints** on `:3095`.
+`ao` exposes **33 MCP tools**, **3 MCP resources**, **1 MCP prompt** (over Streamable HTTP `POST /mcp` and `ao mcp` stdio), plus **39 REST/SSE HTTP endpoints** on `:3095`.
 
 ---
 
@@ -40,7 +40,7 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 | :--- | :--- | :--- | :--- |
 | `ao_run_gate` | `room_id`, `command` | `timeout_sec` | Run a 0-token System 0 shell verification command inside the room workspace (destructive commands blocked). |
 | `ao_decision_gate` | `state`, `questions` | `room_id`, `provider`, `routes` | Run System 1 classifier (`agy_decision`, `jev`, `gemini_decision`) on structured `noul`/`choice`/`score` questions. |
-| `ao_write_artifact` | `room_id`, `artifact_key`, `content_md` | `run_id`, `title`, `role`, `change_note` | Persist a new versioned deliverable artifact (`v1`, `v2`, ...) to the War-Room. |
+| `ao_write_artifact` | `room_id`, `artifact_key`, `content_md` | `run_id`, `title`, `format`, `role`, `change_note` | Persist a new versioned deliverable artifact (`format: markdown\|html\|json\|text`, `v1`, `v2`, ...) to the War-Room. |
 | `ao_add_finding` | `room_id`, `artifact_key`, `severity`, `title`, `critique_md` | `run_id`, `artifact_version`, `raised_by_role`, `raised_by_model`, `target_role`, `option_a_label`, `option_b_label` | Record a Debate finding (`HALLUCINATION`, `MUST_FIX`, `RISK`, `JUDGMENT_CALL`). |
 | `ao_resolve_finding` | `finding_id`, `status` | `resolved_in_ver`, `note` | Resolve an open finding (`FIXED`, `REJECTED_WITH_REASON`, `NEEDS_HITL`). |
 | `ao_request_hitl` | `room_id`, `title`, `question_md` | `run_id`, `stage_id`, `pod_ticket_id`, `conversation_id`, `context_files`, `impact_level`, `options`, `wait_sec`, `disable_auto_answer` | 3-Tier Auto-Answer + Hybrid HITL gate (`impact_level: low\|medium\|high\|irreversible`): System 0 escalation -> System 1 grounded triage -> inline wait `<= 55s` or suspend for `agy --resume`. |
@@ -90,6 +90,8 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 
 ## 3. REST HTTP & SSE Endpoints (`internal/server/server.go`)
 
+*(Note: All mutating REST endpoints below remain active for `agy` CLI, `ao` MCP, and automation clients; the embedded Web UI client intentionally restricts itself to read-only GET/SSE monitoring.)*
+
 ### System, Settings & Catalog
 
 - `GET /api/health` — `HealthReport` (DB writable, playbooks count, `agy` host status, System 1/2 backends, env flags, Tailscale IP)
@@ -126,7 +128,9 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 ### Debate, Artifacts, Traces & Analytics
 
 - `GET /api/rooms/{id}/diff` — Compute line diff between the latest two artifact versions (optional `?artifact=<key>`)
-- `GET /api/rooms/{id}/artifacts/{key}/export` — Download artifact as `?format=md` or `?format=html` (optional `&version=N`)
+- `GET /api/rooms/{id}/artifacts/{key}/export` — Render/export artifact (`?format=md` download, or `?format=html` GFM/raw-HTML with `Content-Disposition: inline` by default and `?download=1` for attachment; optional `&version=N`)
+- `GET /api/rooms/{id}/reports` — List scoped workspace report files (`docs/reports`, `.ao/reports`, `.ao/artifacts`; worktree-first with repo fallback, sorted by `matchedRoom`, kind, and modTime)
+- `GET /api/rooms/{id}/reports/raw/{path...}` — Serve allowlisted workspace HTML, Markdown, JSON, Text, or Image report inline (`?download=1` for attachment) with `X-Content-Type-Options: nosniff` and strict traversal/symlink isolation
 - `GET /api/rooms/{id}/shared-context` — Latest `@pm` Shared Context snapshot
 - `PUT /api/rooms/{id}/shared-context` — Update room Shared Context manually (`{ summary }`)
 - `GET /api/analytics/model-roi` — Query `v_model_friction_roi` cross-model critique effectiveness

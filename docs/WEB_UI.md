@@ -1,74 +1,55 @@
-# Web UI Workbench Guide
+# Web UI Monitoring Workbench Guide
 
-`ao serve` embeds the React 19 + TypeScript + Tailwind v4 + `@xyflow/react` SPA (`web/embed.go`) styled in the **Linear Quiet Obsidian / Graphite** design system and serves it at **`http://127.0.0.1:3095`** (responsive across desktop, tablet, and `375px–430px` mobile viewports).
+`ao serve` embeds the React 19 + TypeScript + Tailwind v4 + `@xyflow/react` SPA (`web/embed.go`) styled in the **Linear Quiet Obsidian / Graphite** design system and serves it at **`http://127.0.0.1:3095`** (optionally proxied over HTTPS via `tailscale serve` on `:3096`, responsive across desktop, tablet, and `375px–430px` mobile viewports).
+
+The Web UI operates strictly as a **Pure Read-Only Monitoring Workbench** (`web/src/lib/api.ts` contains only `GET` endpoints). All room creation, interviews, DAG starts/cancels, live steering, HITL decisions, playbook edits, and key changes remain in `agy` CLI, `ao` MCP, or direct REST calls.
 
 ---
 
 ## 1. Top Navigation & Shell (`web/src/App.tsx`)
 
-The responsive shell adapts cleanly across desktop top tabs, slide-over mobile drawers, and a bottom navigation bar (`Rooms` | `Playbooks` | `Launchpad` | `Settings`):
+The responsive shell adapts cleanly across desktop top tabs, slide-over mobile drawers, and a 3-tab mobile bottom navigation bar (`Rooms` | `Playbooks` | `Runtime`):
 
-- **Live Health Badge**: Shows active System 1 backend (`Sys1:zero-key:agy_decision` or `turbo:*`) and number of loaded playbooks.
-- **Navigation Tabs**: `Rooms` | `Playbooks` | `Launchpad`.
-- **Settings Button**: Opens the `SettingsModal`.
-- **Real-Time SSE Sync**: Subscribes to `/api/rooms/{id}/stream` across all **21 named SSE events** (`watch.tick`/`triggered`/`timed_out`, `hitl.auto_answered`/`overridden`, `attempt.delta`, etc.), streaming `attempt.delta` tokens live and updating Watch & HITL state in real time.
-
----
-
-## 2. Launchpad (`NewChatCanvas.tsx`)
-
-Start a new governed War-Room directly from the browser:
-1. Pick a **Playbook** from the embedded, global (`~/.ao/playbooks`), and project-native catalog (playbooks with `watch` stages display a **Watch** badge).
-2. Enter a **Room Title** and choose **Workspace Isolation**:
-   - `git_worktree`: Isolated feature branch + worktree with rollback & merge gate
-   - `project_dir`: Direct repo execution under System 0 Scope Guard rollback
-   - `scratch_ro`: Isolated scratch workspace (auto-selected if Target Repository Path is left empty)
-3. Enter **Target Repository Path** and **Task Goal / Prompt**, optionally add **Template Variables** (`{{vars.*}}` key/value pairs such as `pr_number`), and click **Launch Controlled Run**.
+- **Monitor Badge & Health Pill**: Shows the `Monitor` pill alongside the active System 1 backend (`Sys1:zero-key:agy_decision` or `turbo:*`) and loaded playbooks count.
+- **Navigation Tabs**: `Rooms` | `Playbooks`.
+- **Runtime Button**: Opens the read-only Host Runtime & Status modal (`SettingsModal`).
+- **Real-Time SSE Sync**: Subscribes to `/api/rooms/{id}/stream` across all **21 named SSE events** (`watch.tick`/`triggered`/`timed_out`, `hitl.auto_answered`/`overridden`, `attempt.delta`, etc.), streaming `attempt.delta` tokens live and refreshing state automatically.
+- **Fault Isolation (`ErrorBoundary.tsx`)**: Wraps both the root app and individual room tabs (`Feed`, `Artifacts`, `Debate`, `Trace`, `Context`) so rendering failures are isolated with an inline `Retry` reset instead of crashing the page.
 
 ---
 
-## 3. Playbooks & Agent Studio (`PlaybooksView.tsx` + `@xyflow/react`)
+## 2. Read-Only Playbooks Visualizer (`PlaybooksView.tsx` + `@xyflow/react`)
 
-Visually inspect, create, and customize playbooks and agents without editing raw YAML:
-- **Left Playbook Rail (Drawer on Mobile/Tablet)**: Lists loaded playbooks with source badges (`embedded`, `global`, `project`), stage/role counts, delete icon for custom global overrides, and **`+ New`** (`NewPlaybookModal.tsx`) to clone an existing playbook or start from 3 blueprints (`Dual-Model Orchestrator Factory`, `/boost Deep Reasoning Solver`, `/teamwork Autonomous Studio`).
+Inspect loaded playbooks, DAG stages, roles, and guardrails visually without modifying files from the browser:
+
+- **Left Playbook Rail (Drawer on Mobile/Tablet)**: Lists embedded, global (`~/.ao/playbooks`), and project-native playbooks with source badges and stage/role counts (`Launch via agy CLI / ao MCP`).
 - **Dual Interactive Graph Modes (`PlaybookFlowCanvas.tsx`)**:
   - **Workflow DAG**: Visualizes all 8 stage kinds (`pod`, `watch` via custom `WatchNode.tsx`, `command_gate`, `decision_gate`, `review_loop`, `loop_group`, `supervisor`, `hitl_gate`), `Boost`/`Teamwork`/`Orch` badges, and loop transitions.
   - **Role Topology**: Visualizes roles, Dual-Model Orchestrator `Planner → Executor` labels, archetypes, and cross-stage handoffs.
-- **Inspector & Agent Config (`PlaybookInspectorSidebar.tsx` — Right Rail on Desktop, Bottom Sheet on Mobile)**:
-  - Displays Architecture (`Single Model` vs `Dual-Model Orchestrator`), `Planner` & `Executor` pair (or single `Effort`), Permission (`Read-Only (--sandbox)` vs `Scoped Write`), attached skills, artifacts, System 0 Guardrails, and `Watch` config (`interval`, `max_polls`, `trigger_when`).
-  - Actions: **Edit Agent**, **Edit Stage**, **Delete Agent** (on unused roles), and **Copy ao-builder Edit Prompt**.
-- **`+ New Agent` / `AgentEditorModal.tsx`**:
-  - Switch between **Single Model** (with Gemini Helium tip for small/fast tasks and auto-disabled effort when suffix-encoded) and **Orchestrator (2-Model)** with quick presets (`Neon High → Helium High`, `Neon XHigh → Helium XHigh`, `Opus High → Sonnet High`, `Carbon High → Helium High`, `Host Default`) and filtered **Planner** / **Executor** dropdowns.
-  - Configure stage Pod modes (`single`, `subagent`, `workflow`, `swarm`, `boost (/boost)`, `teamwork (/teamwork)` + `teamworkIntegrity`: `development | demo | benchmark`), workspace, guardrails, skills, and `SOUL` prompt.
-  - Displays **Cross-Model Hygiene** alerts (checking both Planner and Executor against Reviewers) and a **Live `agy` Invocation Preview** (`--model`, `--settings '{"orchestrator":{...}}'`).
-  - Saves to Global Catalog (`~/.ao/playbooks/<id>.yaml`) or Project Repo (`<repo>/.ao/playbook.yaml` + optional `<repo>/.agents/agents/<role>/agent.md` sync) and hot-reloads immediately.
-- **Run This Playbook**: Pre-selects the playbook in Launchpad.
+- **Read-Only Inspector (`PlaybookInspectorSidebar.tsx` — Right Rail on Desktop, Bottom Sheet on Mobile)**:
+  - Displays Architecture (`Single Model` vs `Dual-Model Orchestrator`), `Planner` & `Executor` pair (or single `Effort`), Permission (`Read-Only (--sandbox)` vs `Scoped Write`), attached skills, allowed artifacts, System 0 Guardrails, and `Watch` settings (`interval`, `max_polls`, `trigger_when`).
+  - Includes a clipboard-only **Copy `ao-builder` Edit Prompt** button for quick edits inside `agy`.
 
 ---
 
-## 4. War-Room Workbench (`Rooms`)
+## 3. War-Room Monitoring (`Rooms`)
 
-The War-Room splits into the **Room Rail (`RoomTree.tsx`)** on the left (slide-over drawer on mobile), the slim **`DagStrip.tsx`** pipeline bar (`WATCHING · #poll/max · 0 tok` pill when polling), and **5 inspection tabs**:
+The War-Room pairs the read-only **Room Rail (`RoomTree.tsx`)** (`All | Active | HITL` filters) and **`DagStrip.tsx`** pipeline bar (`WATCHING · #poll/max · 0 tok` pill when polling) with a `LIVE STREAM` / `Read-Only Monitor` status badge and **5 inspection tabs**:
 
 ### `Feed` (`RoomFeed.tsx`)
-- **`WatchStatusCard.tsx`**: Live 0-token polling panel for `watch` stages displaying live countdown to `nextPollAt`, `pollCount/maxPolls`, SHA-256 `lastHash`, delta artifact path, and manual **Trigger Now** button (`POST /api/rooms/{id}/watch/{stageId}/trigger`).
-- **`HitlAutoResolvedPanel.tsx`**: Displays the 3-tier `HITLResolution` audit log (`SYSTEM0_ESCALATED`, `SYSTEM1_AUTO` with confidence badge and verbatim `evidence_quote`, or `HUMAN`) plus an inline **Override & Pause** action.
-- **`HitlResumeBanner.tsx`**: Appears whenever a checkpoint is `WAITING_HITL`. Displays the `agy --resume <convId>` prefix (when attached to a paused Pod conversation), Markdown prompt, optional steering note input, and dynamic decision buttons (`Approve`, `Reject`, `Retry Watch`, `Skip & Continue`).
-- **`WorkerCard.tsx` + `LiveStdoutBox.tsx`**: Displays each `PodTicket` (`stageId`, `@role`, Pod mode, workspace mode, model badge, Orchestrator `Planner → Executor` pair pill, `integrity:*` pill, status, copyable `convId`, child conversation count, token/duration/cost metrics) plus a collapsible live terminal (`Auto-scroll: ON/OFF`) fed by `attempt.delta` SSE frames.
-- **`GuardrailCard.tsx`**: Shows System 0 `PASSED` / `BLOCKED` status with four live status pills (**Scope**, **Perm**, **Budget**, **Verify**). Automatically expands on failure to highlight `Rolled Back Out-of-Scope Paths`, `Violating Paths`, `Budget` breach reason, and exact `Zero-Trust Verify Commands` exit codes and stdout.
-- **Bottom Composer & Merge Bar**:
-  - While a run is `RUNNING`, submits **Live Steer** directly into `agy`'s stdin `stream-json` (and queues it for `ao_poll_steer`).
-  - When idle, posts owner notes to the room feed.
-  - Provides **Approve & Merge** (for `git_worktree` rooms) or **Approve** right beside the composer.
+- **GFM Markdown (`RichText.tsx`)**: Renders GitHub Flavored Markdown via `react-markdown` + `remark-gfm` (XSS-safe without `rehype-raw`), supporting headings `H1`–`H6`, scrollable tables, nested bold+code, strikethrough, task checkboxes, nested lists, blockquotes, horizontal rules, and fenced code blocks with language badges & Copy buttons.
+- **`WatchStatusCard.tsx`**: Live 0-token polling panel for `watch` stages displaying live countdown to `nextPollAt`, `pollCount/maxPolls`, exit code, `0 tokens`, and delta artifact path.
+- **`HitlAutoResolvedPanel.tsx` & `HitlResumeBanner.tsx`**: Displays pending `WAITING_HITL` checkpoints (full GFM `questionMd`, declared `options` pills, copyable `agy --resume <convId>` command, `"Respond via agy CLI / ao MCP"`) alongside the 3-tier `HITLResolution` audit log (`SYSTEM0_ESCALATED`, `SYSTEM1_AUTO` with confidence score & verbatim `evidence_quote`, or `HUMAN`).
+- **`WorkerCard.tsx` + `LiveStdoutBox.tsx`**: Displays each `PodTicket` (`stageId`, `@role`, Pod mode, workspace mode, model badge, Orchestrator `Planner → Executor` pair pill, `integrity:*` pill, status, copyable `convId`, child conversation count, token/duration/cost metrics) plus a collapsible live stdout viewer (`Auto-scroll: ON/OFF`).
+- **`GuardrailCard.tsx`**: Shows System 0 `PASSED` / `BLOCKED` status with four status pills (**Scope**, **Perm**, **Budget**, **Verify**), automatically expanding on block to inspect `Rolled Back Out-of-Scope Paths`, `Violating Paths`, `Budget` breaches, and `Zero-Trust Verify Commands` stdout.
 
-### `Artifacts` (`ArtifactDiff.tsx`)
-- Lists every produced artifact version (`v1`, `v2`, ...) on the left.
-- Switches between **Preview** (GFM Markdown) and **Diff** (line-by-line additions/deletions comparing latest against previous version).
-- Direct export buttons for **`.md`** and standalone **`View Report (.html)`**.
+### `Artifacts` (`ArtifactDiff.tsx` — Unified Artifacts & Workspace Reports)
+- **Left Rail (Horizontal Pill Strip on Mobile/Tablet)** combines two sources:
+  1. **Room Artifacts**: Versioned deliverables persisted in SQLite (`v1`, `v2`, ...) with **Preview** (`RichText` GFM or inline `<iframe>` for `html` artifacts), **Diff** (line-by-line diff handling `insert`, `delete`, and `replace`), **`.md`** download, and **`View Report`** (inline HTML export via `goldmark` GFM or raw HTML passthrough in a new tab).
+  2. **Workspace Reports**: Scoped read-only browser over `docs/reports`, `.ao/reports`, and `.ao/artifacts` (`GET /api/rooms/{id}/reports` & `/reports/raw/{path...}`), prioritizing `worktree` over `repo` and sorting `matchedRoom` files first (with an `All repo reports (+N)` toggle). Previews standalone HTML reports inline in a full-height `<iframe>` (plus `Open Full Tab` & `?download=1` download), renders Markdown reports with `RichText`, pretty-prints JSON/Text (up to 2 MB inline), and groups PNG/JPG/WebP/SVG images into a responsive **Screenshots** gallery.
 
 ### `Debate` (`DebateMatrix.tsx`)
-- Displays every cross-model `DebateFinding` with severity icon (`HALLUCINATION`, `MUST_FIX`, `RISK`, `JUDGMENT_CALL`), raised-by vs target model badges, and Markdown critique.
-- Lets operators resolve open findings directly (`Accept`, optional `Option B`, or `Dismiss`).
+- Read-only view of Cross-Model `DebateFinding` cards (`HALLUCINATION`, `MUST_FIX`, `RISK`, `JUDGMENT_CALL`) with severity/verdict badges, model tags, GFM critiques, and resolution notes.
 
 ### `Trace` (`TraceInspector.tsx`)
 - Run selector across all executions in the room.
@@ -77,11 +58,14 @@ The War-Room splits into the **Room Rail (`RoomTree.tsx`)** on the left (slide-o
 - **Span Waterfall**: Proportional timeline bars across `run`, `stage`, `pod`, `attempt`, `guardrail`, `system0_gate`, `system1_router`, `lead_round`, and `pm_curate` spans.
 
 ### `Shared Context`
-- Renders `@pm`'s latest `SHARED_CONTEXT` snapshot (`vN`) and notes when sanitized `neutral_md` is handed to isolated Cross-Model Reviewer Pods.
+- Renders `@pm`'s latest `SHARED_CONTEXT` snapshot (`vN`) alongside the sanitized `neutral_md` view passed to isolated Cross-Model Reviewer Pods.
 
 ---
 
-## 5. Settings & Host Runtime (`SettingsModal.tsx`)
+## 4. Host Runtime & Status Modal (`SettingsModal.tsx`)
 
-- **Antigravity & Setup**: Live readiness check (`Binary / Auth`, `MCP Configured`, `ao-builder Installed`, `Shared CLI Server`), copyable MCP URL, **Reload Playbooks & Secrets**, **Host Orchestrator Defaults** read from `~/.gemini/antigravity-cli/settings.json` (`active`, `planner`, `executor`), host `agy models` list (highlighting `orchestrator` tier pills), and the interactive **Import Workmesh Playbook YAML -> ao/v1** converter.
-- **Optional Turbo API Keys**: Securely save or clear `TYPESAFE_JEV_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, and `AO_OTLP_ENDPOINT` directly to `data/secrets.env` (`0600`) with masked status badges and instant config reload.
+Read-only status modal opened via **Runtime**:
+- **Antigravity CLI Status**: Binary/Auth readiness, MCP Configured, `ao-builder` Installed, and Shared CLI Server state.
+- **Control Plane & MCP**: Copyable MCP URL, active System 1 & System 2 backends, `AO_HOME`, and port.
+- **Available Host `agy` Models**: Live/fallback model list highlighting `orchestrator` tier entries plus `Host Orchestrator Defaults` (`active`, `planner`, `executor`) from `~/.gemini/antigravity-cli/settings.json`.
+- **Configured Integration Keys (Read-Only)**: Masked `SET (prefix…suffix)` vs `unset` status badges for optional keys configured in host `secrets.env` / CLI.

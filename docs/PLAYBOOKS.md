@@ -150,7 +150,7 @@ When `trigger_when` returns `true` (using `len()`, `contains()`, `exists()`, and
 Available inside stage `prompt` and `watch.command` blocks (expanded **after** workspace/worktree preparation):
 - `{{room.id}}`, `{{room.title}}`, `{{room.playbook_id}}`
 - `{{room.repo_path}}`, `{{room.worktree_path}}`, `{{room.branch_name}}`, `{{room.base_branch}}`
-- `{{vars.<key>}}` — template variables provided via Launchpad UI, `POST /api/rooms`, or `ao_create_room`
+- `{{vars.<key>}}` — template variables provided via `POST /api/rooms` or `ao_create_room`
 - `{{artifact.<artifact_key>}}` — injects the latest stored Markdown for `<artifact_key>` (`prompt` only)
 
 ---
@@ -209,7 +209,7 @@ Available inside stage `prompt` and `watch.command` blocks (expanded **after** w
 
 ## 7. Importing Workmesh Playbooks (`import-workmesh`)
 
-Convert legacy Workmesh YAML playbooks into Antigravity-native `ao/v1` via CLI (`ao import-workmesh`), MCP (`ao_import_workmesh`), or Web UI (`Settings -> Import Workmesh Playbook YAML`):
+Convert legacy Workmesh YAML playbooks into Antigravity-native `ao/v1` via CLI (`ao import-workmesh`), MCP (`ao_import_workmesh`), or `POST /api/settings/import-workmesh`:
 - Maps `sequential` stages -> `pod (mode: single, workspace: inherit)` with `ProtectedPaths` and `rollback_and_fail`
 - Maps `parallel` stages -> `pod (mode: workflow, workspace: share)` with `WorkerRoles`
 - Maps `supervisor` stages (`lead_harness: cli` -> `auto`) -> `supervisor` with `pod (mode: swarm, workspace: share)`
