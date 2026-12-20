@@ -8,17 +8,25 @@ The Web UI operates strictly as a **Pure Read-Only Monitoring Workbench** (`web/
 
 ## 1. Top Navigation & Shell (`web/src/App.tsx`)
 
-The responsive shell adapts cleanly across desktop top tabs, slide-over mobile drawers, and a 3-tab mobile bottom navigation bar (`Rooms` | `Playbooks` | `Runtime`):
+The responsive shell adapts cleanly across desktop top tabs, slide-over mobile drawers, and a 4-tab mobile bottom navigation bar (`Rooms` | `Batches` | `Playbooks` | `Runtime`):
 
 - **Monitor Badge & Health Pill**: Shows the `Monitor` pill alongside the active System 1 backend (`Sys1:zero-key:agy_decision` or `turbo:*`) and loaded playbooks count.
-- **Navigation Tabs**: `Rooms` | `Playbooks`.
+- **Navigation Tabs**: `Rooms` | `Batches` | `Playbooks`.
 - **Runtime Button**: Opens the read-only Host Runtime & Status modal (`SettingsModal`).
-- **Real-Time SSE Sync**: Subscribes to `/api/rooms/{id}/stream` across all **21 named SSE events** (`watch.tick`/`triggered`/`timed_out`, `hitl.auto_answered`/`overridden`, `attempt.delta`, etc.), streaming `attempt.delta` tokens live and refreshing state automatically.
+- **Real-Time SSE Sync**: Subscribes to `/api/rooms/{id}/stream` across all **25 named SSE events** (`watch.tick`/`triggered`/`timed_out`, `hitl.auto_answered`/`overridden`, `batch.started`/`item_updated`/`wave_advanced`/`completed`, `attempt.delta`, etc.), streaming `attempt.delta` tokens live and refreshing state automatically.
 - **Fault Isolation (`ErrorBoundary.tsx`)**: Wraps both the root app and individual room tabs (`Feed`, `Artifacts`, `Debate`, `Trace`, `Context`) so rendering failures are isolated with an inline `Retry` reset instead of crashing the page.
 
 ---
 
-## 2. Read-Only Playbooks Visualizer (`PlaybooksView.tsx` + `@xyflow/react`)
+## 2. Read-Only Batch Wave Monitor (`BatchWavesView.tsx`)
+
+Inspect dependency-ordered parallel Wave execution read-only:
+- **Batch Selector Rail**: Lists active and historical Batch Wave runs with live status dots, wave progress (`W1/3`), item counts, and 3s polling fallback alongside `batch.*` SSE events.
+- **Wave Matrix**: Groups `BatchItem` cards into **Wave 1, Wave 2, ...** showing `status` pills (`PENDING`, `RUNNING`, `MERGING`, `SUCCEEDED`, `MERGE_CONFLICT`, `FAILED`, `SKIPPED`), upstream `dependsOn` tags, short `mergeSha`, conflict file lists, and one-click **Open Room** navigation directly into any child War-Room's Feed/Artifacts/Trace view.
+
+---
+
+## 3. Read-Only Playbooks Visualizer (`PlaybooksView.tsx` + `@xyflow/react`)
 
 Inspect loaded playbooks, DAG stages, roles, and guardrails visually without modifying files from the browser:
 
@@ -29,7 +37,7 @@ Inspect loaded playbooks, DAG stages, roles, and guardrails visually without mod
 
 ---
 
-## 3. War-Room Monitoring (`Rooms`)
+## 4. War-Room Monitoring (`Rooms`)
 
 The War-Room pairs the read-only **Room Rail (`RoomTree.tsx`)** (`All | Active | HITL` filters) and **`DagStrip.tsx`** pipeline bar (`WATCHING · #poll/max · 0 tok` pill when polling) with a `LIVE STREAM` / `Read-Only Monitor` status badge and **5 inspection tabs**:
 
@@ -59,7 +67,7 @@ The War-Room pairs the read-only **Room Rail (`RoomTree.tsx`)** (`All | Active |
 
 ---
 
-## 4. Host Runtime & Status Modal (`SettingsModal.tsx`)
+## 5. Host Runtime & Status Modal (`SettingsModal.tsx`)
 
 Read-only status modal opened via **Runtime**:
 - **Antigravity CLI Status**: Binary/Auth readiness, MCP Configured, `ao-builder` Installed, and Shared CLI Server state.

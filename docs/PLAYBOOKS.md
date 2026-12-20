@@ -1,6 +1,6 @@
 # Playbooks (`ao/v1`), Archetypes & Skills
 
-`ao` supports both **chat-first project setup** (`agy --agent ao-builder` calling `ao_setup_project`) and **declarative `ao/v1` YAML playbooks** validated strictly before execution.
+`ao` supports both **chat-first project setup** (`agy --agent ao-builder` calling `ao_execute(scope="studio")` -> `ao.setupProject`) and **declarative `ao/v1` YAML playbooks** validated strictly before execution.
 
 ---
 
@@ -20,7 +20,7 @@ When resolving roles (`ResolveRole`):
 
 ### Runtime Git Hygiene
 
-`ao_setup_project` writes static definitions cleanly (`<repo>/.ao/playbook.yaml`, `<repo>/.agents/agents/<role>/agent.md`, `<repo>/.agents/skills/<slug>/SKILL.md`), while `EnsureGitInfoExclude` hides ephemeral runtime artifacts (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/swarm_brief.md`, `.ao/artifacts/`, `.ao/runtime/`) via `.git/info/exclude`.
+`ao_execute` (`ao.setupProject`) writes static definitions cleanly (`<repo>/.ao/playbook.yaml`, `<repo>/.agents/agents/<role>/agent.md`, `<repo>/.agents/skills/<slug>/SKILL.md`), while `EnsureGitInfoExclude` hides ephemeral runtime artifacts (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/swarm_brief.md`, `.ao/artifacts/`, `.ao/runtime/`) via `.git/info/exclude`.
 
 ---
 
@@ -150,7 +150,7 @@ When `trigger_when` returns `true` (using `len()`, `contains()`, `exists()`, and
 Available inside stage `prompt` and `watch.command` blocks (expanded **after** workspace/worktree preparation):
 - `{{room.id}}`, `{{room.title}}`, `{{room.playbook_id}}`
 - `{{room.repo_path}}`, `{{room.worktree_path}}`, `{{room.branch_name}}`, `{{room.base_branch}}`
-- `{{vars.<key>}}` — template variables provided via `POST /api/rooms` or `ao_create_room`
+- `{{vars.<key>}}` — template variables provided via `POST /api/rooms` or `ao.createRoom`
 - `{{artifact.<artifact_key>}}` — injects the latest stored Markdown for `<artifact_key>` (`prompt` only)
 
 ---
@@ -180,13 +180,13 @@ Available inside stage `prompt` and `watch.command` blocks (expanded **after** w
 
 | Category | Skill | Purpose |
 | :--- | :--- | :--- |
-| Meta | `ao-interview` | Silent `ao_inspect_project` scan + zero-jargon 1-question interview + 2-topology proposal |
-| Meta | `ao-scaffold` | Atomic `<repo>/.ao/` & `<repo>/.agents/` deployment via `ao_setup_project` |
-| Meta | `ao-operate` | Room launch, live steer, guardrail diagnosis, HITL handling, and `ao_analyze_run` tuning |
-| Core | `ao-pod-discipline` | Scope discipline, protected paths, budget awareness, MCP reporting, anti-fluff factual citations |
+| Meta | `ao-interview` | Silent 1-call `ao_execute` repo/catalog scan + zero-jargon 1-question interview + 2-topology proposal |
+| Meta | `ao-scaffold` | Atomic `<repo>/.ao/` & `<repo>/.agents/` deployment via `ao_execute(scope="studio")` (`ao.setupProject`) |
+| Meta | `ao-operate` | Room launch, live steer, guardrail diagnosis, HITL handling, and `ao.analyzeRun`/`ao.analyzePlaybook` tuning |
+| Core | `ao-pod-discipline` | Scope discipline, protected paths, budget awareness, 4-tool Code Mode MCP reporting, anti-fluff factual citations |
 | Core | `ao-workflow-orchestration` | Bounded Python `run_workflow` scripts (`phase`, `parallel`, `agent`, `type_name`) |
-| Core | `ao-swarm-coordination` | `share`/`branch` swarm isolation, model pinning, verbatim contract injection, merge-before-kill |
-| Core | `ao-adversarial-review` | Neutral diff inspection and structured `ao_add_finding` verdicts |
+| Core | `ao-swarm-coordination` | `share`/`branch` swarm isolation, model pinning, verbatim contract injection, `ao exec` parity, merge-before-kill |
+| Core | `ao-adversarial-review` | Neutral diff inspection and structured `ao.addFinding` verdicts via `ao_execute(scope="pod")` |
 | Core | `ao-delivery-report` | Fresh test/smoke verification and executive delivery summaries before HITL |
 
 ---
@@ -209,7 +209,7 @@ Available inside stage `prompt` and `watch.command` blocks (expanded **after** w
 
 ## 7. Importing Workmesh Playbooks (`import-workmesh`)
 
-Convert legacy Workmesh YAML playbooks into Antigravity-native `ao/v1` via CLI (`ao import-workmesh`), MCP (`ao_import_workmesh`), or `POST /api/settings/import-workmesh`:
+Convert legacy Workmesh YAML playbooks into Antigravity-native `ao/v1` via CLI (`ao import-workmesh`), MCP (`ao_execute(scope="studio")` -> `ao.importWorkmesh`), or `POST /api/settings/import-workmesh`:
 - Maps `sequential` stages -> `pod (mode: single, workspace: inherit)` with `ProtectedPaths` and `rollback_and_fail`
 - Maps `parallel` stages -> `pod (mode: workflow, workspace: share)` with `WorkerRoles`
 - Maps `supervisor` stages (`lead_harness: cli` -> `auto`) -> `supervisor` with `pod (mode: swarm, workspace: share)`

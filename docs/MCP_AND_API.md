@@ -1,6 +1,6 @@
 # MCP & HTTP API Reference
 
-`ao` exposes **34 MCP tools**, **3 MCP resources**, **1 MCP prompt** (over Streamable HTTP `POST /mcp` and `ao mcp` stdio), plus **40 REST/SSE HTTP endpoints** on `:3095`.
+`ao` exposes a **4-tool Hybrid Code Mode MCP surface** (`ao_search`, `ao_execute`, `ao_run_gate`, `ao_hitl`), **3 MCP resources**, **1 MCP prompt** (over Streamable HTTP `POST /mcp` and `ao mcp` stdio), plus **45 REST/SSE HTTP endpoints** on `:3095` and CLI parity via **`ao exec`**.
 
 ---
 
@@ -32,51 +32,85 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 
 ---
 
-## 2. MCP Tools Reference (34 Tools)
+## 2. Hybrid Code Mode MCP Surface (4 Tools)
 
-### Governance & Pod Runtime Tools (13)
-
-| Tool | Required Args | Optional Args | Purpose |
-| :--- | :--- | :--- | :--- |
-| `ao_run_gate` | `room_id` | `run_id`, `command`, `steps`, `timeout_sec` | Run a 0-token System 0 shell command or multi-step Guarded Chain (`steps: [{id, command, timeout_sec, continue_on_fail, guard: {exit_code, stdout_contains, stdout_not_contains, stdout_equals, stderr_empty, json_equals}}]`, max 16 steps), emitting SHA-256 receipts & `system0_gate` TraceSpan. |
-| `ao_decision_gate` | `state`, `questions` | `room_id`, `provider`, `routes` | Run System 1 classifier (`agy_decision`, `jev`, `gemini_decision`) on structured `noul`/`choice`/`score` questions. |
-| `ao_write_artifact` | `room_id`, `artifact_key`, `content_md` | `run_id`, `title`, `format`, `role`, `change_note` | Persist a new versioned deliverable artifact (`format: markdown\|html\|json\|text`, `v1`, `v2`, ...) to the War-Room. |
-| `ao_add_finding` | `room_id`, `artifact_key`, `severity`, `title`, `critique_md` | `run_id`, `artifact_version`, `raised_by_role`, `raised_by_model`, `target_role`, `option_a_label`, `option_b_label` | Record a Debate finding (`HALLUCINATION`, `MUST_FIX`, `RISK`, `JUDGMENT_CALL`). |
-| `ao_resolve_finding` | `finding_id`, `status` | `resolved_in_ver`, `note` | Resolve an open finding (`FIXED`, `REJECTED_WITH_REASON`, `NEEDS_HITL`). |
-| `ao_request_hitl` | `room_id`, `title`, `question_md` | `run_id`, `stage_id`, `pod_ticket_id`, `conversation_id`, `context_files`, `impact_level`, `options`, `wait_sec`, `disable_auto_answer` | 3-Tier Auto-Answer + Hybrid HITL gate (`impact_level: low\|medium\|high\|irreversible`): System 0 escalation -> System 1 grounded triage -> inline wait `<= 55s` or suspend for `agy --resume`. |
-| `ao_ask_human` | `room_id`, `question` | `run_id`, `stage_id`, `pod_ticket_id`, `conversation_id`, `title`, `question_md`, `context_files`, `impact_level`, `options`, `wait_sec`, `disable_auto_answer` | Context-aware Pod clarification tool wired through the exact 3-Tier Auto-Answer -> Hybrid HITL funnel. |
-| `ao_poll_steer` | `room_id` | — | Drain queued human live-steer instructions sent from the Web UI or `ao_steer_run`. |
-| `ao_post_message` | `room_id`, `summary_md` | `run_id`, `role`, `badge`, `message_kind` | Post a progress or status card into the War-Room Feed. |
-| `ao_get_shared_context` | `room_id` | `neutral` | Read `@pm` Shared Context (`neutral=true` returns `neutral_md` without author framing). |
-| `ao_update_shared_context` | `room_id`, `summary` | `agreed_decisions`, `next_handoff` | Update `@pm` Shared Context version and broadcast `shared_context.updated`. |
-| `ao_list_evidence` | `room_id` | — | List grounded evidence items attached to a War-Room. |
-| `ao_read_evidence` | `room_id`, `ev_key` | — | Read a specific evidence item by `ev_key`. |
-
-### Studio, Discovery & Control-Plane Tools (21)
+Instead of loading 30+ flat tool schemas and returning 80–215 KB raw dumps, `ao` follows the **Hybrid Code Mode** architecture:
 
 | Tool | Required Args | Optional Args | Purpose |
 | :--- | :--- | :--- | :--- |
-| `ao_list_models` | — | — | Probe live `agy models` (with `supportsPlanner`/`supportsExecutor` capabilities), `hostOrchestratorDefaults`, host status, and System 1/2 backends. |
-| `ao_list_playbooks` | — | `repo_path` | List embedded, global (`~/.ao/playbooks`), and project-native playbooks. |
-| `ao_get_playbook` | `id` | `repo_path` | Fetch full `ao/v1` playbook JSON by ID. |
-| `ao_list_archetypes` | — | — | List the 6 built-in Pod Archetypes and their prompts/defaults. |
-| `ao_list_skills` | — | `repo_path` | List embedded, global (`~/.ao/skills`), host (`~/.gemini/config/skills`), and project (`.agents/skills`) skills. |
-| `ao_inspect_project` | `repo_path` | — | Scan repo stack (`go`, `node/typescript`, `rust`, `python`, `dotnet`), suggested verify commands, git state, and existing `.agents/`/`.ao/`. |
-| `ao_setup_project` | `repo_path`, `playbook_yaml` | `custom_skills` | Atomically write `<repo>/.ao/playbook.yaml`, `<repo>/.agents/agents/<role>/agent.md`, custom skills, update `.git/info/exclude`, and hot-reload server. |
-| `ao_upsert_playbook` | `yaml` | `repo_path` | Validate and save a global or `<repo>/.ao/playbook.yaml` playbook. |
-| `ao_delete_playbook` | `id` | — | Delete a custom global playbook from `~/.ao/playbooks/`. |
-| `ao_upsert_skill` | `slug`, `content_md` | `repo_path` | Write `SKILL.md` globally or into `<repo>/.agents/skills/<slug>/SKILL.md`. |
-| `ao_import_host_skill` | `slug` | `repo_path` | Copy a skill from `~/.gemini/config/skills/<slug>` into `~/.ao/skills` or `<repo>/.agents/skills`. |
-| `ao_import_workmesh` | `yaml` | `save_global`, `repo_path` | Convert a Workmesh YAML playbook into `ao/v1` and optionally save it. |
-| `ao_create_room` | `playbook_id`, `title` | `repo_path`, `workspace_mode`, `vars` | Create a new War-Room linked to a playbook, repository, and optional template `vars` (`{{vars.*}}`). |
-| `ao_attach_session` | — | `room_id`, `playbook_id`, `repo_path`, `title`, `conversation_id` | Attach an active interactive `agy` conversation to a War-Room (2-way sync). |
-| `ao_start_run` | `room_id` | `prompt` | Start executing a War-Room DAG under System 0-1-2 supervision. |
-| `ao_steer_run` | `room_id`, `note` | — | Inject live steer into active `agy` stdin `stream-json` (and queue for `ao_poll_steer`). |
-| `ao_get_room` | `room_id` | — | Fetch complete `RoomDetail` (tickets, guardrails, HITL checkpoints, messages, artifacts, findings). |
-| `ao_list_rooms` | — | — | List all War-Rooms. |
-| `ao_analyze_run` | `room_id` | `run_id` | Run 0-token Trace KPI & Bottleneck analysis (`wallTimeMs`, `parallelSpeedup`, `bypassedLlmCalls`, `guardrailBlockCount`, bottlenecks). |
-| `ao_analyze_playbook` | `playbook_id` | `limit` | Aggregate cross-run `Tokens/task (k)`, cache hit rate, waste tokens, bypassed LLM calls, per-role breakdown, and tuning hints for a playbook. |
-| `ao_get_run_trace` | `room_id` | `run_id` | Fetch raw `TraceSpan` waterfall rows for a room run. |
+| **`ao_search`** | — | `category` (`all\|read\|pod\|studio\|telemetry`), `query`, `include_recipes` | Discover `ao.*` synchronous JS SDK signatures, ready-to-run recipes, and `ao/v1` playbook YAML schema (`query: "playbook_schema"`). |
+| **`ao_execute`** | `code` | `scope` (`read\|pod\|studio`, default `read`), `room_id`, `run_id`, `timeout_ms` (`500..60000`, default `20000`), `max_output_bytes` (`1024..32768`, default `12288`) | Run synchronous ES6 JS in a pure-Go `goja` sandbox (**no `async`/`await`**) with up to 30 `ao.*` host calls, slim projection defaults, zero-echo write receipts, and auto-spill to `~/.ao/tmp/`. Multi-op batches log `system0_codemode` spans with `bypassedLlmCalls = hostCalls - 1`. |
+| **`ao_run_gate`** | `room_id` | `run_id`, `command`, `steps`, `timeout_sec` | Run a 0-token System 0 shell command or multi-step Guarded Chain (`steps: [{id, command, timeout_sec, continue_on_fail, guard: {exit_code, stdout_contains, stdout_not_contains, stdout_equals, stderr_empty, json_equals}}]`, max 16 steps), emitting SHA-256 receipts & `system0_gate` TraceSpan. |
+| **`ao_hitl`** | `room_id`, `question` | `run_id`, `stage_id`, `pod_ticket_id`, `conversation_id`, `title`, `question_md`, `context_files`, `impact_level`, `options`, `wait_sec`, `disable_auto_answer` | Unified 3-Tier Auto-Answer + Hybrid HITL gate (`impact_level: low\|medium\|high\|irreversible`): System 0 escalation -> System 1 grounded triage -> inline wait `<= 55s` or suspend for `agy --resume` (`title` auto-derived from `question` if omitted). |
+
+### `ao.*` Synchronous JS SDK (`ao_execute`)
+
+- **Runtime Guarantees:** Zero OS/filesystem/network escape inside `goja`; readonly `ao.ctx` (`{roomId, runId, scope}`); `console.log(...)` (max 20 lines); context/timeout `vm.Interrupt`; single-pass AST compilation (side-effecting calls never execute twice); output > `max_output_bytes` automatically spills to `~/.ao/tmp/mcp-spill-*.json` with compact preview + `spillPath`.
+
+#### Read & Telemetry Methods (`scope: "read"`, default)
+
+| Method | Signature | Behavior / Returns |
+| :--- | :--- | :--- |
+| `ao.inspectProject` | `(repoPath)` | Scan stacks (`go`, `node/typescript`, `rust`, `python`, `dotnet`), suggested verify commands, git state, `.agents`/`.ao`. |
+| `ao.listModels` | `()` | Live `agy models`, `hostOrchestratorDefaults`, host status, System 1/2 backends. |
+| `ao.listPlaybooks` | `(opts?: string \| {repoPath?, full?})` | **Slim by default** (`id`, `name`, `source`, `workspaceMode`, `roles`, `stages` without full YAML/soul prompts). |
+| `ao.getPlaybook` | `(id, repoPath?)` | Complete `ao/v1` `Playbook` object by ID. |
+| `ao.listArchetypes` | `(opts?: {full?})` | 6 built-in Pod Archetypes (**slim metadata by default**). |
+| `ao.listSkills` | `(opts?: string \| {repoPath?, full?})` | Embedded, global, host, and project skills (**metadata only unless `full: true`**). |
+| `ao.getSkill` | `(slug, repoPath?)` | Read full `SKILL.md` for one skill. |
+| `ao.listRooms` | `(opts?: {status?, playbookId?, parentRoomId?, limit?})` | Compact room summary list (default `limit: 20`, max `100`). |
+| `ao.getRoom` | `(roomId?, opts?: {include?})` | **Slim room summary by default** (`room`, `latestRun`, `counts`, `artifactsMeta`, `openFindings`, `pendingHitl`, `latestGuardrail`). Pass `include: [...]` (`artifacts\|messages\|findings\|tickets\|guardrails\|hitl\|runs\|sharedContext\|all`) for full nested sections in-sandbox. |
+| `ao.getArtifact` | `(key \| {roomId?, key\|artifactKey, version?})` | Fetch full latest or versioned `Artifact`. |
+| `ao.listFindings` | `({roomId?, status?, severity?, full?})` | Filter findings (`critiqueMd` omitted unless `full: true`). |
+| `ao.listMessages` | `({roomId?, kind?, limit?, full?})` | Newest messages (`limit: 20`, `summaryMd` capped at 500 chars unless `full: true`). |
+| `ao.getSharedContext` | `({roomId?, neutral?})` | Latest `@pm` Shared Context (`neutral: true` returns `neutralMd` only). |
+| `ao.listEvidence` | `(roomId?)` | List evidence items attached to a room. |
+| `ao.readEvidence` | `(evKey, roomId?)` | Read a single evidence item. |
+| `ao.pollSteer` | `(roomId?)` | Drain pending human steer instructions for `roomId`. |
+| `ao.analyzeRun` | `({roomId?, runId?})` | Zero-token Trace KPI & Bottleneck analysis. |
+| `ao.analyzePlaybook` | `(playbookId \| {playbookId, limit?})` | Cross-run `Tokens/task (k)`, cache hit rate, waste tokens, bypassed LLM calls, per-role breakdown & hints. |
+| `ao.getRunTrace` | `({roomId?, runId?, spanKind?, limit?})` | Filterable `TraceSpan` waterfall rows (default `limit: 200`). |
+| `ao.listBatches` | `(opts?: {status?, limit?})` | List System 0 Batch Wave runs. |
+| `ao.getBatch` | `(batchId \| {batchId})` | Fetch `BatchDetail` (`batch`, `items`, `waves[][]` with per-item `roomId`, `status`, `mergeSha`). |
+
+#### Pod Mutation Methods (`scope: "pod"`, requires & pins `room_id`)
+
+| Method | Signature | Behavior / Returns |
+| :--- | :--- | :--- |
+| `ao.writeArtifact` | `({roomId?, runId?, key\|artifactKey, title?, format?, contentMd, role?, changeNote?})` | Persist versioned artifact (`markdown\|html\|json\|text`) + SSE; returns **compact receipt** `{ok, id, roomId, runId, key, version, format, bytes, sha256}` (zero echo). |
+| `ao.addFinding` | `({roomId?, runId?, artifactKey, severity, title, critiqueMd, ...})` | Record Debate finding + SSE; returns compact receipt `{ok, id, roomId, artifactKey, severity, status, title}`. |
+| `ao.resolveFinding` | `({findingId, status, resolvedInVer?, note?})` | Mark finding `FIXED`, `REJECTED_WITH_REASON`, or `NEEDS_HITL`. |
+| `ao.postMessage` | `({roomId?, runId?, role?, badge?, messageKind?, summaryMd})` | Post War-Room feed card + SSE; returns compact receipt `{ok, id, roomId, kind, bytes}`. |
+| `ao.updateSharedContext` | `({roomId?, summary, agreedDecisions?, nextHandoff?})` | Save next `@pm` snapshot + SSE; returns compact receipt `{ok, roomId, version, summaryBytes}`. |
+| `ao.decisionGate` | `({roomId?, provider?, state, questions, routes?})` | Run System 1 classifier (`agy_decision`, `jev`, `gemini_decision`). |
+
+#### Studio & Control-Plane Methods (`scope: "studio"`)
+
+| Method | Signature | Behavior / Returns |
+| :--- | :--- | :--- |
+| `ao.setupProject` | `({repoPath, playbookYaml, customSkills?})` | Atomically write `<repo>/.ao/playbook.yaml`, `.agents/agents/*`, custom skills, `.git/info/exclude`, and reload server. |
+| `ao.upsertPlaybook` | `({yaml, repoPath?})` | Validate & save global or project playbook. |
+| `ao.deletePlaybook` | `(id)` | Delete global playbook from `~/.ao/playbooks/`. |
+| `ao.upsertSkill` | `({slug, contentMd, repoPath?})` | Write global or project `SKILL.md`. |
+| `ao.importHostSkill` | `({slug, repoPath?})` | Copy skill from `~/.gemini/config/skills/<slug>`. |
+| `ao.importWorkmesh` | `({yaml, saveGlobal?, repoPath?, includeYaml?})` | Convert legacy Workmesh YAML into `ao/v1`. |
+| `ao.createRoom` | `({playbookId, title, repoPath?, workspaceMode?, vars?})` | Create a War-Room (`{roomId, status, playbookId, url, room}`). |
+| `ao.attachSession` | `({roomId?, playbookId?, repoPath?, title?, conversationId?})` | Attach interactive `agy` session (`{roomId, runId, url}`). |
+| `ao.startRun` | `({roomId, prompt?})` | Start executing a War-Room DAG (`{runId, roomId, status, url}`). |
+| `ao.steerRun` | `({roomId, note})` | Send live steer via stdin NDJSON & queue (`{deliveredLiveStdin, queuedForPoll}`). |
+| `ao.startBatch` | `({playbookId, repoPath, queueFile?\|items?, maxConcurrency?, baseBranch?, autoMerge?, avoidPathOverlap?, dryRun?})` | Schedule & execute dependency-ordered parallel War-Room waves with serialized auto-merge. |
+| `ao.cancelBatch` | `(batchId)` | Cancel a running Batch Wave and its active child rooms. |
+| `ao.resumeBatch` | `(batchId)` | Resume an interrupted Batch Wave. |
+
+### CLI & Swarm Worker Parity (`ao exec`)
+
+Antigravity swarm workers do not mount MCP servers directly. Use `ao exec` from any swarm worker or terminal to execute the exact same `ao_search` / `ao_execute` engine (auto-falls back to local SQLite if `ao serve` is unreachable):
+
+```bash
+ao exec --search --category pod
+ao exec --scope read '({ playbooks: ao.listPlaybooks().length, rooms: ao.listRooms({limit: 5}).rooms.length })'
+ao exec --scope pod --room rm_... 'ao.writeArtifact({ key: "worker_note", contentMd: "# Done" })'
+```
 
 ### MCP Resources (3) & Prompts (1)
 
@@ -127,6 +161,14 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 - `POST /api/rooms/{id}/decisions` — Resolve an `HITLCheckpoint` (`checkpointId`) or `DebateFinding` (`findingId`)
 - `POST /api/rooms/{id}/approve` — Approve room and optionally merge git worktree (`{ note, merge }`)
 
+### Batch Waves
+
+- `GET /api/batches` — List Batch Wave runs (optional `?status=` and `?limit=`)
+- `POST /api/batches` — Schedule & launch a Batch Wave run from `queueFile` or inline `items[]` (supports `maxConcurrency`, `autoMerge`, `avoidPathOverlap`, `onMergeConflict`, `dryRun`)
+- `GET /api/batches/{id}` — Fetch `BatchDetail` (`batch`, `items`, grouped `waves[][]`)
+- `POST /api/batches/{id}/cancel` — Cancel active Batch Wave and running child rooms
+- `POST /api/batches/{id}/resume` — Resume an interrupted Batch Wave
+
 ### Debate, Artifacts, Traces & Analytics
 
 - `GET /api/rooms/{id}/diff` — Compute line diff between the latest two artifact versions (optional `?artifact=<key>`)
@@ -146,6 +188,6 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 - `GET /api/rooms/{id}/stream` — Server-Sent Events (`15s` keepalive, named `event:` frames)
 - `POST /mcp` (and `OPTIONS`/`DELETE`) — Streamable HTTP MCP endpoint (`4 MiB` max request size, `Mcp-Session-Id` header)
 
-### Named SSE Events (21)
+### Named SSE Events (25)
 
-`room.message`, `room.status`, `shared_context.updated`, `attempt.delta`, `transcript.step`, `pod.started`, `guardrail.report`, `artifact.saved`, `stage.started`, `stage.finished`, `watch.tick`, `watch.triggered`, `watch.timed_out`, `run.completed`, `run.failed`, `run.waiting_hitl`, `hitl.requested`, `hitl.resolved`, `hitl.resumed`, `hitl.auto_answered`, `hitl.overridden`.
+`room.message`, `room.status`, `shared_context.updated`, `attempt.delta`, `transcript.step`, `pod.started`, `guardrail.report`, `artifact.saved`, `stage.started`, `stage.finished`, `watch.tick`, `watch.triggered`, `watch.timed_out`, `run.completed`, `run.failed`, `run.waiting_hitl`, `hitl.requested`, `hitl.resolved`, `hitl.resumed`, `hitl.auto_answered`, `hitl.overridden`, `batch.started`, `batch.item_updated`, `batch.wave_advanced`, `batch.completed`.

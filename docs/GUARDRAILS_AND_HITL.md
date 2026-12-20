@@ -60,7 +60,7 @@ Agents cannot pass a stage merely by claiming tests succeeded in prose:
 `executeReviewLoop` (`internal/runtime/engine.go`) pairs different model families (e.g., Gemini Neon/Orchestrator as Author/Lead and Claude Sonnet/Opus as Critic) while preventing builder framing bias:
 
 1. **Sanitized Context (`neutral_md`)**: The reviewer Pod receives `neutralOnly: true` — `@pm`'s `NeutralMD` (keeping Goal & Conventions, Agreed Decisions, and Key Findings while stripping Author `Progress Timeline` and `Next Handoff`) plus the target artifact and read-only repo state (`read_only: true`).
-2. **Structured Debate Ledger (`ao_add_finding` / `ao_resolve_finding`)**: Reviewers record findings with explicit severities:
+2. **Structured Debate Ledger (`ao_execute(scope="pod")` -> `ao.addFinding` / `ao.resolveFinding`)**: Reviewers record findings with explicit severities:
    - `HALLUCINATION` (blocking by default)
    - `MUST_FIX` (blocking by default)
    - `RISK`
@@ -72,7 +72,7 @@ Agents cannot pass a stage merely by claiming tests succeeded in prose:
 
 ## 3. 3-Tier Auto-Answer & Hybrid HITL Protocol (`internal/runtime/hitl.go`)
 
-MCP clients typically enforce a ~60s tool-call timeout, while autonomous Pods frequently stall on routine clarifications whose answers already exist in `SHARED_CONTEXT` or parent setup decisions. `ao` funnels every Pod question (`ao_ask_human` and `ao_request_hitl`) through three ordered tiers before surfacing a blocking human prompt:
+MCP clients typically enforce a ~60s tool-call timeout, while autonomous Pods frequently stall on routine clarifications whose answers already exist in `SHARED_CONTEXT` or parent setup decisions. `ao` funnels every Pod question (`ao_hitl`) through three ordered tiers before surfacing a blocking human prompt:
 
 ### Tier 1 — System 0 Hard Escalation Guard (`0` Tokens, Deterministic)
 
@@ -97,11 +97,11 @@ If System 0 passes, Go gathers read-only evidence (`SHARED_CONTEXT.md`, `.agents
 - On `SYSTEM1_AUTO`, `ao` returns `{ status: "auto_answered", answer, confidence, evidenceQuote }` to the Pod and broadcasts **`hitl.auto_answered`** to the Web UI **`HitlAutoResolvedPanel`**.
 - The human operator can override an auto-answered decision at any time via `POST /api/rooms/{id}/hitl/resolutions/{resId}/override`, which marks `overridden_by_human = 1`, emits **`hitl.overridden`**, cancels the active Pod run immediately, and creates a `WAITING_HITL` checkpoint for explicit correction.
 
-### Path A: Inline & Suspend MCP Tool (`ao_request_hitl` / `ao_ask_human`)
+### Path A: Inline & Suspend MCP Tool (`ao_hitl`)
 
 1. When escalated to human review, `HITLCoordinator` caps `wait_sec` to **`min(wait_sec, 55s)`** (default **`45s`**), creates a `WAITING_HITL` `hitl_checkpoints` row, updates room status to `WAITING_HITL`, and broadcasts `hitl.requested` + `room.status` over SSE.
 2. **If you approve within the wait window** (`POST /api/rooms/{id}/decisions`): `waitLoop` unblocks immediately and returns `{ status: "approved" | "rejected", decision, note }` inline to the still-running Pod.
-3. **If the wait window expires**: `ao_request_hitl` / `ao_ask_human` updates `Run.ResumeCursor` (`PausedAtHitlID`, `PausedConvID`) and returns:
+3. **If the wait window expires**: `ao_hitl` updates `Run.ResumeCursor` (`PausedAtHitlID`, `PausedConvID`) and returns:
    ```json
    {
      "checkpointId": "hitl_...",
