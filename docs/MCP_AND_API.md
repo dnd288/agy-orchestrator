@@ -1,6 +1,6 @@
 # MCP & HTTP API Reference
 
-`ao` exposes **33 MCP tools**, **3 MCP resources**, **1 MCP prompt** (over Streamable HTTP `POST /mcp` and `ao mcp` stdio), plus **39 REST/SSE HTTP endpoints** on `:3095`.
+`ao` exposes **34 MCP tools**, **3 MCP resources**, **1 MCP prompt** (over Streamable HTTP `POST /mcp` and `ao mcp` stdio), plus **40 REST/SSE HTTP endpoints** on `:3095`.
 
 ---
 
@@ -32,13 +32,13 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 
 ---
 
-## 2. MCP Tools Reference (33 Tools)
+## 2. MCP Tools Reference (34 Tools)
 
 ### Governance & Pod Runtime Tools (13)
 
 | Tool | Required Args | Optional Args | Purpose |
 | :--- | :--- | :--- | :--- |
-| `ao_run_gate` | `room_id`, `command` | `timeout_sec` | Run a 0-token System 0 shell verification command inside the room workspace (destructive commands blocked). |
+| `ao_run_gate` | `room_id` | `run_id`, `command`, `steps`, `timeout_sec` | Run a 0-token System 0 shell command or multi-step Guarded Chain (`steps: [{id, command, timeout_sec, continue_on_fail, guard: {exit_code, stdout_contains, stdout_not_contains, stdout_equals, stderr_empty, json_equals}}]`, max 16 steps), emitting SHA-256 receipts & `system0_gate` TraceSpan. |
 | `ao_decision_gate` | `state`, `questions` | `room_id`, `provider`, `routes` | Run System 1 classifier (`agy_decision`, `jev`, `gemini_decision`) on structured `noul`/`choice`/`score` questions. |
 | `ao_write_artifact` | `room_id`, `artifact_key`, `content_md` | `run_id`, `title`, `format`, `role`, `change_note` | Persist a new versioned deliverable artifact (`format: markdown\|html\|json\|text`, `v1`, `v2`, ...) to the War-Room. |
 | `ao_add_finding` | `room_id`, `artifact_key`, `severity`, `title`, `critique_md` | `run_id`, `artifact_version`, `raised_by_role`, `raised_by_model`, `target_role`, `option_a_label`, `option_b_label` | Record a Debate finding (`HALLUCINATION`, `MUST_FIX`, `RISK`, `JUDGMENT_CALL`). |
@@ -52,7 +52,7 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 | `ao_list_evidence` | `room_id` | — | List grounded evidence items attached to a War-Room. |
 | `ao_read_evidence` | `room_id`, `ev_key` | — | Read a specific evidence item by `ev_key`. |
 
-### Studio, Discovery & Control-Plane Tools (20)
+### Studio, Discovery & Control-Plane Tools (21)
 
 | Tool | Required Args | Optional Args | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -74,7 +74,8 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 | `ao_steer_run` | `room_id`, `note` | — | Inject live steer into active `agy` stdin `stream-json` (and queue for `ao_poll_steer`). |
 | `ao_get_room` | `room_id` | — | Fetch complete `RoomDetail` (tickets, guardrails, HITL checkpoints, messages, artifacts, findings). |
 | `ao_list_rooms` | — | — | List all War-Rooms. |
-| `ao_analyze_run` | `room_id` | `run_id` | Run 0-token Trace KPI & Bottleneck analysis (`wallTimeMs`, `parallelSpeedup`, `guardrailBlockCount`, bottlenecks). |
+| `ao_analyze_run` | `room_id` | `run_id` | Run 0-token Trace KPI & Bottleneck analysis (`wallTimeMs`, `parallelSpeedup`, `bypassedLlmCalls`, `guardrailBlockCount`, bottlenecks). |
+| `ao_analyze_playbook` | `playbook_id` | `limit` | Aggregate cross-run `Tokens/task (k)`, cache hit rate, waste tokens, bypassed LLM calls, per-role breakdown, and tuning hints for a playbook. |
 | `ao_get_run_trace` | `room_id` | `run_id` | Fetch raw `TraceSpan` waterfall rows for a room run. |
 
 ### MCP Resources (3) & Prompts (1)
@@ -96,6 +97,7 @@ Running `./ao setup --yes --port 3095` merges `mcpServers.ao` into `~/.gemini/co
 
 - `GET /api/health` — `HealthReport` (DB writable, playbooks count, `agy` host status, System 1/2 backends, env flags, Tailscale IP)
 - `GET /api/playbooks` — List loaded playbooks (optional `?repo_path=...` triggers project reload)
+- `GET /api/playbooks/{id}/efficiency` — Cross-run `PlaybookEfficiencyReport` (optional `?limit=30`, max `100`)
 - `POST /api/playbooks` — Validate and save a new global or project-native playbook (`{ playbook | yaml, repoPath, syncAgents }`); optionally writes `<repo>/.agents/agents/<role>/agent.md` and hot-reloads runtime
 - `PUT /api/playbooks/{id}` — Validate, update, and optionally sync `.agents/agents/` for playbook `{id}`
 - `DELETE /api/playbooks/{id}` — Delete a custom global playbook from `~/.ao/playbooks/` and reload runtime

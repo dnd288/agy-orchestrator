@@ -168,8 +168,8 @@ Open `http://127.0.0.1:3095` (or your `tailscale serve` HTTPS URL on `:3096`) to
 1. **Top Bar & Shell (`Rooms` | `Playbooks` | `Runtime`)**:
    - Displays the **`Monitor`** badge, live System 1 backend + loaded playbooks badge, real-time SSE sync across all **21 named events**, and a read-only **Runtime** modal (`SettingsModal`).
    - Protected by React `ErrorBoundary` wrappers at both root and room-panel levels.
-2. **Playbooks Visualizer (`PlaybooksView`)**:
-   - Browse loaded playbooks (`embedded`, `global`, `project`), switch the `@xyflow/react` canvas between **Workflow DAG** (including `WatchNode` cards and `Boost`/`Teamwork`/`Orch` badges) and **Role Topology** views, and click any node to open the read-only inspector (`PlaybookInspectorSidebar`) with one-click **Copy `ao-builder` Edit Prompt**.
+2. **Playbooks Visualizer & Efficiency (`PlaybooksView`)**:
+   - Browse loaded playbooks (`embedded`, `global`, `project`), switch the `@xyflow/react` canvas between **Workflow DAG** (including `WatchNode` cards and `Boost`/`Teamwork`/`Orch` badges) and **Role Topology** views, click any node to open the read-only inspector (`PlaybookInspectorSidebar`) with one-click **Copy `ao-builder` Edit Prompt**, or inspect the **Efficiency** tab (`PlaybookEfficiencyPanel`) for cross-run `Tokens/task (k)`, cache hit rate, waste tokens, per-role breakdown, bypassed LLM calls, and 0-token optimization hints.
 3. **Rooms Monitor (`Rooms`)**:
    - **Room Rail (`RoomTree`)** on the left (and mobile slide-over drawer) lists rooms with live status indicators (`INTAKE`, `RUNNING`, `WAITING_HITL`, `APPROVED`, `MERGED`, `FAILED`) and `All | Active | HITL` filters.
    - **`DagStrip`** tracks stage-by-stage progress (`PENDING`, `RUNNING`, `WATCHING`, `SUCCEEDED`, `FAILED`).
@@ -177,7 +177,7 @@ Open `http://127.0.0.1:3095` (or your `tailscale serve` HTTPS URL on `:3096`) to
      - **Feed**: Unified live timeline with **GFM Markdown** (`react-markdown` + `remark-gfm`), `WatchStatusCard`s (live poll countdown, `0 tokens`), `WorkerCard`s (Orchestrator `Planner → Executor` pair & `teamworkIntegrity` pills + expandable `LiveStdoutBox`), `GuardrailCard`s (Scope, Perm, Budget, Verify pills + rolled-back paths + verify stdout), `@pm` summaries, **`HitlAutoResolvedPanel`** (`Pending` & `Auto-Resolved` audit trail with confidence + `evidence_quote`), and read-only `HitlResumeBanner` (copyable `agy --resume <id>` command).
      - **Artifacts**: Unified viewer combining **Room Artifacts** (DB versions `v1`, `v2`, ..., inline HTML `View Report` via `goldmark` GFM / raw HTML passthrough, GFM Preview, and line-by-line Diff) and **Scoped Workspace Reports** (`docs/reports`, `.ao/reports`, `.ao/artifacts` — matching room reports sorted first, inline `<iframe>` for standalone HTML reports, GFM Markdown, formatted JSON/Text, and grouped **Screenshots** gallery).
      - **Debate**: Read-only Cross-Model `DebateFinding` cards (`HALLUCINATION`, `MUST_FIX`, `RISK`, `JUDGMENT_CALL`) with critiques and recorded verdicts.
-     - **Trace**: Inspect run KPIs (`Wall Time`, `Speedup`, `Cache Hit`, `Tokens`, `Cost`, `Guardrail Blocks`, `Sys0 Gates`, `Errors`), zero-token **Detected Bottlenecks**, and the **Span Waterfall**.
+     - **Trace**: Inspect run KPIs (`Wall Time`, `Speedup`, `Cache Hit`, `Tokens`, `Cost`, `Guardrail Blocks`, `Sys0 Gates`, `Bypassed LLM`, `Errors`), zero-token **Detected Bottlenecks**, and the **Span Waterfall**.
      - **Shared Context**: View `@pm`'s latest `SHARED_CONTEXT` snapshot alongside the sanitized `neutral_md` passed to isolated Reviewer Pods.
 4. **Host Runtime & Status (`SettingsModal`)**:
    - Read-only diagnostics for `agy` readiness, copyable MCP URL, System 1/2 backends, host models & `hostOrchestratorDefaults`, and masked secret status (`SET` / `unset`).
@@ -207,6 +207,10 @@ See [docs/WEB_UI.md](./docs/WEB_UI.md) for full component details.
 ./ao trace <roomId>
 ./ao trace <roomId> --run <runId>
 
+# Analyze cross-run playbook token efficiency & optimization hints
+./ao analyze --playbook controlled-feature-factory
+./ao analyze --playbook tdah-openspec-tuning --limit 30 --json
+
 # Run stdio MCP server directly (when configured with --transport stdio)
 ./ao mcp
 ```
@@ -219,8 +223,9 @@ If you are already chatting inside `agy` and want `ao` governance without starti
 
 1. Call `ao_attach_session` (passing `repo_path`, optional `playbook_id`, `title`, and `conversation_id`) — this creates or attaches a War-Room and prints its Web UI link.
 2. During your session, use Governance MCP tools directly:
-   - `ao_run_gate`: execute a 0-token shell verification check in the room workspace.
+   - `ao_run_gate`: execute a 0-token shell verification check (or multi-step Guarded Chain `steps`) in the room workspace.
    - `ao_write_artifact`: publish versioned deliverables (`format: markdown|html|json|text`) to the Artifacts tab.
+   - `ao_analyze_playbook`: summarize cross-run `Tokens/task (k)`, waste tokens, bypassed LLM calls, and role bottlenecks across historical rooms.
    - `ao_add_finding` / `ao_resolve_finding`: track review findings in the Debate Matrix.
    - `ao_poll_steer`: read live steering instructions typed by a human in the Web UI.
    - `ao_ask_human` / `ao_request_hitl`: run questions through the 3-tier Auto-Answer Escalation Funnel (System 0 hard escalation -> System 1 grounded `evidence_quote` triage -> `<= 55s` inline wait or suspend + `agy --resume`).
@@ -309,7 +314,8 @@ All Pods always execute through `agy` CLI (`--sandbox` / scoped execution), whil
 | `ao validate` | `<playbook.yaml> [...]` | Validate one or more `ao/v1` playbooks (DAG cycles, roles, stage kinds, budgets, destructive gate commands). |
 | `ao import-workmesh` | `[--out <ao-playbook.yaml>] <workmesh-playbook.yaml>` | Convert a legacy Workmesh YAML playbook into Antigravity-native `ao/v1`. |
 | `ao run` | `--playbook <id> --title <task> [--repo <path>] [--prompt <text>]` | Create a `git_worktree` room, execute the playbook DAG headlessly, and poll until completion. |
-| `ao trace` | `<roomId> [--run <runId>]` | Print wall time, parallel speedup, token counts, and guardrail block KPIs for a run. |
+| `ao trace` | `<roomId> [--run <runId>]` | Print wall time, parallel speedup, token counts, bypassed LLM calls, and guardrail block KPIs for a run. |
+| `ao analyze` | `--playbook <id> [--limit 30] [--json]` | Print cross-run `Tokens/task (k)`, cache hit rate, waste tokens, per-role breakdown, and optimization hints. |
 | `ao doctor` | *(no flags)* | Probe DB writability, playbooks, `agy` login & shared server status, MCP/agent setup, and `git`/`python3`/`gh`. |
 
 ---
@@ -329,6 +335,6 @@ All Pods always execute through `agy` CLI (`--sandbox` / scoped execution), whil
 - **[Architecture Guide](./docs/ARCHITECTURE.md)** — Repository layout, System 0-1-2 engine, DAG & supervisor loops, Bounded Agy Pods (`/boost`, `/teamwork`, Dual-Model Orchestrator), workspace modes, SQLite WAL schema, and telemetry.
 - **[4-Layer Guardrails & Hybrid HITL](./docs/GUARDRAILS_AND_HITL.md)** — Deep dive into Scope/Permission/Budget/Verify enforcement, Read-Only `watch` Command Guardrails, 3-Tier Auto-Answer HITL, `45s` short-wait + `agy --resume` HITL, and Cross-Model Review.
 - **[Playbooks, Archetypes & Skills](./docs/PLAYBOOKS.md)** — Complete `ao/v1` YAML specification, all 8 stage kinds (including `watch`), Dual-Model `orchestrator` roles, `boost`/`teamwork` Pod modes, template variables (`{{vars.*}}`), catalog reference, validation limits, and Workmesh migration.
-- **[MCP & HTTP API Reference](./docs/MCP_AND_API.md)** — Setup snippets, all 33 MCP tools, 3 resources, 1 prompt, 39 REST/SSE endpoints (including scoped Workspace Reports), and 21 SSE event types.
-- **[Web UI Workbench Guide](./docs/WEB_UI.md)** — Read-Only Quiet Obsidian monitoring UI, Playbooks Visualizer (`@xyflow/react`), Watch & Auto-Resolved HITL panels, GFM `RichText`, Unified Artifacts & Workspace Reports, Debate Matrix, Trace Inspector, and Host Runtime Status.
-- **[Architecture & Engineering Decision Log](./docs/DECISION_LOG.md)** — Chronological design decisions (`DEC-01`..`DEC-27`).
+- **[MCP & HTTP API Reference](./docs/MCP_AND_API.md)** — Setup snippets, all 34 MCP tools, 3 resources, 1 prompt, 40 REST/SSE endpoints (including Guarded Chains, Playbook Efficiency & Workspace Reports), and 21 SSE event types.
+- **[Web UI Workbench Guide](./docs/WEB_UI.md)** — Read-Only Quiet Obsidian monitoring UI, Playbooks Visualizer & Efficiency (`@xyflow/react`), Watch & Auto-Resolved HITL panels, GFM `RichText`, Unified Artifacts & Workspace Reports, Debate Matrix, Trace Inspector, and Host Runtime Status.
+- **[Architecture & Engineering Decision Log](./docs/DECISION_LOG.md)** — Chronological design decisions (`DEC-01`..`DEC-28`).

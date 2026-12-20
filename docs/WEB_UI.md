@@ -23,12 +23,9 @@ The responsive shell adapts cleanly across desktop top tabs, slide-over mobile d
 Inspect loaded playbooks, DAG stages, roles, and guardrails visually without modifying files from the browser:
 
 - **Left Playbook Rail (Drawer on Mobile/Tablet)**: Lists embedded, global (`~/.ao/playbooks`), and project-native playbooks with source badges and stage/role counts (`Launch via agy CLI / ao MCP`).
-- **Dual Interactive Graph Modes (`PlaybookFlowCanvas.tsx`)**:
-  - **Workflow DAG**: Visualizes all 8 stage kinds (`pod`, `watch` via custom `WatchNode.tsx`, `command_gate`, `decision_gate`, `review_loop`, `loop_group`, `supervisor`, `hitl_gate`), `Boost`/`Teamwork`/`Orch` badges, and loop transitions.
-  - **Role Topology**: Visualizes roles, Dual-Model Orchestrator `Planner → Executor` labels, archetypes, and cross-stage handoffs.
-- **Read-Only Inspector (`PlaybookInspectorSidebar.tsx` — Right Rail on Desktop, Bottom Sheet on Mobile)**:
-  - Displays Architecture (`Single Model` vs `Dual-Model Orchestrator`), `Planner` & `Executor` pair (or single `Effort`), Permission (`Read-Only (--sandbox)` vs `Scoped Write`), attached skills, allowed artifacts, System 0 Guardrails, and `Watch` settings (`interval`, `max_polls`, `trigger_when`).
-  - Includes a clipboard-only **Copy `ao-builder` Edit Prompt** button for quick edits inside `agy`.
+- **Top View Toggle (`DAG & Topology` | `Efficiency`)**:
+  - **`DAG & Topology`**: Dual interactive `@xyflow/react` views (**Workflow DAG** with all 8 stage kinds including `WatchNode.tsx` + `Boost`/`Teamwork`/`Orch` badges, and **Role Topology** with `Planner → Executor` labels) paired with the read-only **Inspector** (`PlaybookInspectorSidebar.tsx`, clipboard-only **Copy `ao-builder` Edit Prompt**).
+  - **`Efficiency` (`PlaybookEfficiencyPanel.tsx`)**: Cross-run `PlaybookEfficiencyReport` displaying 8 KPI cards (`Tokens / Task`, `Median / Task`, `Success Rate`, `Cache Hit`, `Waste Tokens`, `Bypassed LLM`, `Avg Wall Time`, `Guard Blocks`), 0-token Optimization Hints with **Copy `ao-builder` Tune Prompt**, **Per-Role Token & Latency Breakdown**, and **Recent Runs** ledger.
 
 ---
 
@@ -53,7 +50,7 @@ The War-Room pairs the read-only **Room Rail (`RoomTree.tsx`)** (`All | Active |
 
 ### `Trace` (`TraceInspector.tsx`)
 - Run selector across all executions in the room.
-- **8 KPI Cards**: `Wall Time`, `Speedup`, `Cache Hit`, `Tokens (in/out)`, `Cost`, `Guardrail Blocks`, `Sys0 Gates`, `Errors`.
+- **9 KPI Cards**: `Wall Time`, `Speedup`, `Cache Hit`, `Tokens (in/out)`, `Cost`, `Guardrail Blocks`, `Sys0 Gates`, `Bypassed LLM`, `Errors`.
 - **Detected Bottlenecks**: Highlights 0-token findings (`GUARDRAIL_BLOCK`, `POD_RETRY_WASTE`, `SLOW_CRITICAL_POD`, `SYSTEM01_SAVINGS`) with actionable suggestions.
 - **Span Waterfall**: Proportional timeline bars across `run`, `stage`, `pod`, `attempt`, `guardrail`, `system0_gate`, `system1_router`, `lead_round`, and `pm_curate` spans.
 
