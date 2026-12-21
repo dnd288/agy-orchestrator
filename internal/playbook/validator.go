@@ -191,6 +191,20 @@ func NormalizeDefaults(pb *Playbook) {
 			cleanSkills = append(cleanSkills, strings.TrimSpace(sk))
 		}
 		r.Skills = cleanSkills
+		if len(r.FallbackModels) > 0 {
+			seenFB := map[string]bool{strings.ToLower(strings.TrimSpace(r.EffectiveModel())): true}
+			var cleanFB []string
+			for _, fb := range r.FallbackModels {
+				tr := strings.TrimSpace(fb)
+				low := strings.ToLower(tr)
+				if tr == "" || seenFB[low] {
+					continue
+				}
+				seenFB[low] = true
+				cleanFB = append(cleanFB, tr)
+			}
+			r.FallbackModels = cleanFB
+		}
 		pb.Roles[id] = r
 	}
 	for i := range pb.Stages {
@@ -289,6 +303,18 @@ func Validate(pb Playbook) error {
 			return fmt.Errorf("playbook %q hitl.max_auto_answers_per_stage must be >= 0", pb.ID)
 		}
 	}
+	if pb.Batch != nil {
+		switch strings.TrimSpace(pb.Batch.OnMergeConflict) {
+		case "", "pause_item", "skip_merge", "resolve_pod":
+		default:
+			return fmt.Errorf("playbook %q batch.on_merge_conflict %q invalid (expected pause_item|skip_merge|resolve_pod)", pb.ID, pb.Batch.OnMergeConflict)
+		}
+		if rr := strings.TrimSpace(pb.Batch.ResolverRole); rr != "" {
+			if _, ok := pb.Roles[rr]; !ok {
+				return fmt.Errorf("playbook %q batch.resolver_role references unknown role %q", pb.ID, rr)
+			}
+		}
+	}
 	seenIDs := map[string]bool{}
 	if err := validateStageList(pb, pb.Stages, seenIDs); err != nil {
 		return err
@@ -339,6 +365,12 @@ func validateStageList(pb Playbook, stages []Stage, seenIDs map[string]bool) err
 			}
 			if sv := s.Pod.Guardrails.OnScopeViolation; sv != "" && sv != domain.ScopeViolationRollbackAndFail && sv != domain.ScopeViolationFail {
 				return fmt.Errorf("stage %q invalid on_scope_violation %q", s.ID, sv)
+			}
+			if sp := strings.TrimSpace(s.Pod.Guardrails.SubagentPolicy); sp != "" && sp != domain.SubagentPolicyHard && sp != domain.SubagentPolicyWarn {
+				return fmt.Errorf("stage %q invalid subagent_policy %q (expected hard|warn)", s.ID, sp)
+			}
+			if pct := s.Pod.Guardrails.SoftWrapupPct; pct != 0 && pct != -1 && (pct < 50 || pct > 95) {
+				return fmt.Errorf("stage %q invalid soft_wrapup_pct %d (expected -1, 0, or 50..95)", s.ID, pct)
 			}
 		}
 

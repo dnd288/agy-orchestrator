@@ -105,12 +105,12 @@ func (s *Store) InsertGuardrailReport(ctx context.Context, gr *domain.GuardrailR
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO guardrail_reports (
-			id, pod_ticket_id, room_id, run_id, stage_exec_id, passed,
+			id, pod_ticket_id, room_id, run_id, stage_exec_id, stage_id, role_id, passed,
 			scope_passed, changed_paths_json, violating_json, rolled_back_json,
 			permission_passed, budget_passed, budget_reason,
 			verify_passed, verify_outputs_json, summary, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		gr.ID, gr.PodTicketID, gr.RoomID, gr.RunID, nullStr(gr.StageExecID), boolToInt(gr.Passed),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		gr.ID, gr.PodTicketID, gr.RoomID, gr.RunID, nullStr(gr.StageExecID), nullStr(gr.StageID), nullStr(gr.RoleID), boolToInt(gr.Passed),
 		boolToInt(gr.ScopePassed), mustJSON(gr.ChangedPaths, "[]"), mustJSON(gr.ViolatingPaths, "[]"), mustJSON(gr.RolledBackPaths, "[]"),
 		boolToInt(gr.PermissionPassed), boolToInt(gr.BudgetPassed), nullStr(gr.BudgetReason),
 		boolToInt(gr.VerifyPassed), mustJSON(gr.VerifyOutputs, "[]"), gr.Summary, gr.CreatedAt)
@@ -119,11 +119,16 @@ func (s *Store) InsertGuardrailReport(ctx context.Context, gr *domain.GuardrailR
 
 func (s *Store) ListGuardrailReports(ctx context.Context, roomID string) ([]domain.GuardrailReport, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, pod_ticket_id, room_id, run_id, stage_exec_id, passed,
-			scope_passed, changed_paths_json, violating_json, rolled_back_json,
-			permission_passed, budget_passed, budget_reason,
-			verify_passed, verify_outputs_json, summary, created_at
-		FROM guardrail_reports WHERE room_id = ? ORDER BY created_at ASC`, roomID)
+		SELECT gr.id, gr.pod_ticket_id, gr.room_id, gr.run_id, gr.stage_exec_id,
+			COALESCE(NULLIF(gr.stage_id, ''), pt.stage_id, ''),
+			COALESCE(NULLIF(gr.role_id, ''), pt.role_id, ''),
+			gr.passed,
+			gr.scope_passed, gr.changed_paths_json, gr.violating_json, gr.rolled_back_json,
+			gr.permission_passed, gr.budget_passed, gr.budget_reason,
+			gr.verify_passed, gr.verify_outputs_json, gr.summary, gr.created_at
+		FROM guardrail_reports gr
+		LEFT JOIN pod_tickets pt ON pt.id = gr.pod_ticket_id
+		WHERE gr.room_id = ? ORDER BY gr.created_at ASC`, roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -131,15 +136,17 @@ func (s *Store) ListGuardrailReports(ctx context.Context, roomID string) ([]doma
 	out := []domain.GuardrailReport{}
 	for rows.Next() {
 		var gr domain.GuardrailReport
-		var seID, chJSON, vJSON, rbJSON, bReason, voJSON sql.NullString
+		var seID, stageID, roleID, chJSON, vJSON, rbJSON, bReason, voJSON sql.NullString
 		var passed, scopeP, permP, budP, verP int
-		if err := rows.Scan(&gr.ID, &gr.PodTicketID, &gr.RoomID, &gr.RunID, &seID, &passed,
+		if err := rows.Scan(&gr.ID, &gr.PodTicketID, &gr.RoomID, &gr.RunID, &seID, &stageID, &roleID, &passed,
 			&scopeP, &chJSON, &vJSON, &rbJSON,
 			&permP, &budP, &bReason,
 			&verP, &voJSON, &gr.Summary, &gr.CreatedAt); err != nil {
 			return nil, err
 		}
 		gr.StageExecID = seID.String
+		gr.StageID = stageID.String
+		gr.RoleID = roleID.String
 		gr.Passed = passed == 1
 		gr.ScopePassed = scopeP == 1
 		gr.PermissionPassed = permP == 1

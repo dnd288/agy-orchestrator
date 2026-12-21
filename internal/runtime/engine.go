@@ -49,26 +49,31 @@ type Engine struct {
 	steers        map[string][]string // roomID -> pending steer notes
 	watchMu       sync.Mutex
 	watchTriggers map[string]chan struct{} // roomID:stageID -> trigger now
+
+	cooldowns         *ModelCooldownRegistry
+	transientBackoffs []time.Duration
 }
 
 func NewEngine(opts EngineOpts) *Engine {
 	reg := agy.NewSessionRegistry()
 	runner := agy.NewPodRunner(reg)
 	e := &Engine{
-		store:         opts.Store,
-		cfg:           opts.Config,
-		playbooks:     make(map[string]playbook.Playbook, len(opts.Playbooks)),
-		tracer:        opts.Tracer,
-		emitEventFn:   opts.EmitEvent,
-		workspaceMgr:  agy.NewWorkspaceManager(opts.Config.DataDir),
-		compiler:      agy.NewCompiler(),
-		registry:      reg,
-		podRunner:     runner,
-		activeRuns:    map[string]context.CancelFunc{},
-		activeBatches: map[string]context.CancelFunc{},
-		batchSubs:     map[string]chan struct{}{},
-		steers:        map[string][]string{},
-		watchTriggers: map[string]chan struct{}{},
+		store:             opts.Store,
+		cfg:               opts.Config,
+		playbooks:         make(map[string]playbook.Playbook, len(opts.Playbooks)),
+		tracer:            opts.Tracer,
+		emitEventFn:       opts.EmitEvent,
+		workspaceMgr:      agy.NewWorkspaceManager(opts.Config.DataDir),
+		compiler:          agy.NewCompiler(),
+		registry:          reg,
+		podRunner:         runner,
+		activeRuns:        map[string]context.CancelFunc{},
+		activeBatches:     map[string]context.CancelFunc{},
+		batchSubs:         map[string]chan struct{}{},
+		steers:            map[string][]string{},
+		watchTriggers:     map[string]chan struct{}{},
+		cooldowns:         NewModelCooldownRegistry(),
+		transientBackoffs: []time.Duration{10 * time.Second, 25 * time.Second},
 	}
 	for k, v := range opts.Playbooks {
 		e.playbooks[k] = v
@@ -129,8 +134,10 @@ func (e *Engine) SnapshotPlaybooks() []playbook.Playbook {
 func (e *Engine) HITL() *HITLCoordinator       { return e.hitl }
 func (e *Engine) PodRunner() *agy.PodRunner    { return e.podRunner }
 func (e *Engine) Registry() *agy.SessionRegistry { return e.registry }
-func (e *Engine) Tracer() *telemetry.Tracer    { return e.tracer }
-func (e *Engine) WorkspaceMgr() *agy.WorkspaceManager { return e.workspaceMgr }
+func (e *Engine) Tracer() *telemetry.Tracer               { return e.tracer }
+func (e *Engine) WorkspaceMgr() *agy.WorkspaceManager     { return e.workspaceMgr }
+func (e *Engine) Cooldowns() *ModelCooldownRegistry       { return e.cooldowns }
+func (e *Engine) SetTransientBackoffs(d []time.Duration)  { e.transientBackoffs = d }
 
 // SteerRoom pushes live guidance both immediately into active `agy` stdin (if running)
 // AND into the durable steer queue returned by `ao.pollSteer()`.
@@ -829,6 +836,43 @@ func (e *Engine) executeReviewLoop(ctx context.Context, st *execState, stage pla
 		maxLoops = 2
 	}
 
+	// Honor playbook-configured guardrails on review_loop instead of hardcoding 360s/480s.
+	revTimeout := 600
+	revRetries := 1
+	fixTimeout := 900
+	fixSubagentPolicy := ""
+	var fixAllowed, fixProtected []string
+	if stage.Pod != nil {
+		if stage.Pod.Guardrails.TimeoutSec > 0 {
+			revTimeout = stage.Pod.Guardrails.TimeoutSec
+			if stage.Pod.Guardrails.TimeoutSec > fixTimeout {
+				fixTimeout = stage.Pod.Guardrails.TimeoutSec
+			}
+		}
+		if stage.Pod.MaxRetries > 0 {
+			revRetries = stage.Pod.MaxRetries
+		}
+		fixAllowed = append(fixAllowed, stage.Pod.Guardrails.AllowedPaths...)
+		fixProtected = append(fixProtected, stage.Pod.Guardrails.ProtectedPaths...)
+		fixSubagentPolicy = stage.Pod.Guardrails.SubagentPolicy
+	}
+	// Inherit author stage scope/protected paths when review_loop didn't override them.
+	if len(fixAllowed) == 0 && len(fixProtected) == 0 {
+		for _, s := range pb.Stages {
+			if s.Pod != nil && (s.ProducesArtifact == stage.TargetArtifact || s.Role == stage.AuthorRole) {
+				fixAllowed = append(fixAllowed, s.Pod.Guardrails.AllowedPaths...)
+				fixProtected = append(fixProtected, s.Pod.Guardrails.ProtectedPaths...)
+				if fixSubagentPolicy == "" {
+					fixSubagentPolicy = s.Pod.Guardrails.SubagentPolicy
+				}
+				break
+			}
+		}
+	}
+	if len(fixProtected) == 0 {
+		fixProtected = []string{".env*", "*.pem", "*.key", "secrets*"}
+	}
+
 	for loop := 1; loop <= maxLoops; loop++ {
 		arts := st.artifactsSnapshot()
 		targetArt := arts[stage.TargetArtifact]
@@ -842,12 +886,13 @@ func (e *Engine) executeReviewLoop(ctx context.Context, st *execState, stage pla
 			Role:   stage.ReviewerRole,
 			Prompt: revPrompt,
 			Pod: &playbook.PodConfig{
-				Mode:      domain.PodModeSingle,
-				Workspace: domain.AgyWorkspaceInherit,
+				Mode:       domain.PodModeSingle,
+				Workspace:  domain.AgyWorkspaceInherit,
+				MaxRetries: revRetries,
 				Guardrails: domain.PodGuardrails{
 					ReadOnly:         true,
 					OnScopeViolation: domain.ScopeViolationRollbackAndFail,
-					TimeoutSec:       360,
+					TimeoutSec:       revTimeout,
 				},
 			},
 		}
@@ -875,12 +920,15 @@ func (e *Engine) executeReviewLoop(ctx context.Context, st *execState, stage pla
 			ProducesArtifact: stage.TargetArtifact,
 			Prompt:           fixPrompt,
 			Pod: &playbook.PodConfig{
-				Mode:      domain.PodModeSingle,
-				Workspace: domain.AgyWorkspaceInherit,
+				Mode:       domain.PodModeSingle,
+				Workspace:  domain.AgyWorkspaceInherit,
+				MaxRetries: revRetries,
 				Guardrails: domain.PodGuardrails{
-					ProtectedPaths:   []string{".env*", "*.pem", "*.key", "secrets*"},
+					AllowedPaths:     fixAllowed,
+					ProtectedPaths:   fixProtected,
 					OnScopeViolation: domain.ScopeViolationRollbackAndFail,
-					TimeoutSec:       480,
+					TimeoutSec:       fixTimeout,
+					SubagentPolicy:   fixSubagentPolicy,
 				},
 			},
 		}
@@ -888,7 +936,6 @@ func (e *Engine) executeReviewLoop(ctx context.Context, st *execState, stage pla
 			return err
 		}
 	}
-	_ = pb
 	return nil
 }
 

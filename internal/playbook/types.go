@@ -70,6 +70,15 @@ type WatchConfig struct {
 	FilterProvider string `yaml:"filter_provider,omitempty" json:"filterProvider,omitempty"`
 }
 
+type BatchPolicyConfig struct {
+	IgnoredOverlapPaths []string `yaml:"ignored_overlap_paths,omitempty" json:"ignoredOverlapPaths,omitempty"`
+	MergeCommitTemplate string   `yaml:"merge_commit_template,omitempty" json:"mergeCommitTemplate,omitempty"`
+	PostMergeVerify     []string `yaml:"post_merge_verify,omitempty" json:"postMergeVerify,omitempty"`
+	OnMergeConflict     string   `yaml:"on_merge_conflict,omitempty" json:"onMergeConflict,omitempty"` // pause_item | skip_merge | resolve_pod
+	ResolverRole        string   `yaml:"resolver_role,omitempty" json:"resolverRole,omitempty"`
+	ResolverModel       string   `yaml:"resolver_model,omitempty" json:"resolverModel,omitempty"`
+}
+
 type Playbook struct {
 	APIVersion    string                `yaml:"api_version,omitempty" json:"apiVersion,omitempty"`
 	ID            string                `yaml:"id" json:"id"`
@@ -81,6 +90,7 @@ type Playbook struct {
 	Orchestrator  OrchestratorConfig    `yaml:"orchestrator,omitempty" json:"orchestrator,omitempty"`
 	SharedContext *SharedContextConfig  `yaml:"shared_context,omitempty" json:"sharedContext,omitempty"`
 	HITL          *HITLAutoAnswerConfig `yaml:"hitl,omitempty" json:"hitl,omitempty"`
+	Batch         *BatchPolicyConfig    `yaml:"batch,omitempty" json:"batch,omitempty"`
 	Roles         map[string]Role       `yaml:"roles" json:"roles"`
 	Stages        []Stage               `yaml:"stages" json:"stages"`
 }
@@ -90,6 +100,7 @@ type Role struct {
 	Label             string                         `yaml:"label" json:"label"`
 	Mention           string                         `yaml:"mention" json:"mention"`
 	Model             string                         `yaml:"model,omitempty" json:"model,omitempty"`
+	FallbackModels    []string                       `yaml:"fallback_models,omitempty" json:"fallbackModels,omitempty"`
 	Effort            string                         `yaml:"effort,omitempty" json:"effort,omitempty"` // none | low | medium | high | xhigh | max
 	Orchestrator      *domain.RoleOrchestratorConfig `yaml:"orchestrator,omitempty" json:"orchestrator,omitempty"`
 	ReadOnly          bool                           `yaml:"read_only,omitempty" json:"readOnly,omitempty"`

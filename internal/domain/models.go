@@ -156,6 +156,11 @@ const (
 	SpanKindPMCurate          = "pm_curate"
 	SpanKindHITLWait          = "hitl_wait"
 	SpanKindHumanSteer        = "human_steer"
+	SpanKindSoftSteer         = "soft_steer"
+	SpanKindModelFallback     = "model_fallback"
+
+	SubagentPolicyHard = "hard"
+	SubagentPolicyWarn = "warn"
 
 	SpanStatusOK       = "OK"
 	SpanStatusError    = "ERROR"
@@ -286,8 +291,10 @@ type PodGuardrails struct {
 	OnScopeViolation string   `yaml:"on_scope_violation,omitempty" json:"onScopeViolation,omitempty"` // rollback_and_fail | fail
 	ReadOnly         bool     `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
 	TimeoutSec       int      `yaml:"timeout_sec,omitempty" json:"timeoutSec,omitempty"`
+	SoftWrapupPct    int      `yaml:"soft_wrapup_pct,omitempty" json:"softWrapupPct,omitempty"` // 50..95 (0=default 80 when >=120s, -1=disabled)
 	MaxTurns         int      `yaml:"max_turns,omitempty" json:"maxTurns,omitempty"`
 	MaxSubagents     int      `yaml:"max_subagents,omitempty" json:"maxSubagents,omitempty"`
+	SubagentPolicy   string   `yaml:"subagent_policy,omitempty" json:"subagentPolicy,omitempty"` // hard (default) | warn
 	MaxTokens        int64    `yaml:"max_tokens,omitempty" json:"maxTokens,omitempty"`
 	MaxCostUSD       float64  `yaml:"max_cost_usd,omitempty" json:"maxCostUsd,omitempty"`
 	VerifyCommands   []string `yaml:"verify_commands,omitempty" json:"verifyCommands,omitempty"`
@@ -347,6 +354,8 @@ type GuardrailReport struct {
 	RoomID           string                `json:"roomId"`
 	RunID            string                `json:"runId"`
 	StageExecID      string                `json:"stageExecId,omitempty"`
+	StageID          string                `json:"stageId,omitempty"`
+	RoleID           string                `json:"roleId,omitempty"`
 	Passed           bool                  `json:"passed"`
 	ScopePassed      bool                  `json:"scopePassed"`
 	ChangedPaths     []string              `json:"changedPaths,omitempty"`
@@ -772,6 +781,8 @@ type PlaybookEfficiencyReport struct {
 	TotalSystem0Gates      int                        `json:"totalSystem0Gates"`
 	TotalSystem1Hops       int                        `json:"totalSystem1Hops"`
 	TotalBypassedLLMCalls  int                        `json:"totalBypassedLlmCalls"`
+	TotalModelFallbacks    int                        `json:"totalModelFallbacks"`
+	TotalSoftSteers        int                        `json:"totalSoftSteers"`
 	ByRole                 []PlaybookRoleEfficiency   `json:"byRole"`
 	RecentRuns             []PlaybookRunSummary       `json:"recentRuns"`
 	Recommendations        []PlaybookOptimizationHint `json:"recommendations"`
@@ -808,14 +819,21 @@ type BatchRun struct {
 	WorkspaceMode    string         `json:"workspaceMode"`
 	QueueFilePath    string         `json:"queueFilePath,omitempty"`
 	MaxConcurrency   int            `json:"maxConcurrency"`
-	AutoMerge        bool           `json:"autoMerge"`
-	AvoidPathOverlap bool           `json:"avoidPathOverlap"`
-	OnMergeConflict  string         `json:"onMergeConflict"` // pause_item | skip_merge
-	Status           string         `json:"status"`
-	CurrentWave      int            `json:"currentWave"`
-	TotalWaves       int            `json:"totalWaves"`
-	TotalItems       int            `json:"totalItems"`
-	PreSatisfiedJSON string         `json:"-"`
+	AutoMerge               bool           `json:"autoMerge"`
+	AvoidPathOverlap        bool           `json:"avoidPathOverlap"`
+	IgnoredOverlapPathsJSON string         `json:"-"`
+	IgnoredOverlapPaths     []string       `json:"ignoredOverlapPaths,omitempty"`
+	MergeCommitTemplate     string         `json:"mergeCommitTemplate,omitempty"`
+	PostMergeVerifyJSON     string         `json:"-"`
+	PostMergeVerify         []string       `json:"postMergeVerify,omitempty"`
+	OnMergeConflict         string         `json:"onMergeConflict"` // pause_item | skip_merge | resolve_pod
+	Status                  string         `json:"status"`
+	CurrentWave             int            `json:"currentWave"`
+	TotalWaves              int            `json:"totalWaves"`
+	TotalItems              int            `json:"totalItems"`
+	CompletedItems          int            `json:"completedItems"`
+	FailedItems             int            `json:"failedItems"`
+	PreSatisfiedJSON        string         `json:"-"`
 	PreSatisfied     []string       `json:"preSatisfied,omitempty"`
 	MetadataJSON     string         `json:"-"`
 	Metadata         map[string]any `json:"metadata,omitempty"`

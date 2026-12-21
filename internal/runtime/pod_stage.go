@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agy-orchestrator/internal/agy"
+	"agy-orchestrator/internal/config"
 	"agy-orchestrator/internal/domain"
 	"agy-orchestrator/internal/guardrail"
 	"agy-orchestrator/internal/playbook"
@@ -68,27 +69,134 @@ func (e *Engine) executePodStage(
 		}
 	}
 
+	primaryModel := firstNonEmpty(role.EffectiveModel(), "gemini-4-neon-high")
+	modelChain := buildModelChain(primaryModel, role.FallbackModels)
+	activeModel := primaryModel
+	var activeOrch *domain.RoleOrchestratorConfig = role.Orchestrator
+	usedModels := map[string]bool{}
+
+	if chosen, fellBack, skipped := e.cooldowns.SelectModel(primaryModel, role.FallbackModels); chosen != "" {
+		activeModel = chosen
+		if fellBack {
+			if !config.IsOrchestratorModel(activeModel) {
+				activeOrch = nil
+			}
+			note := fmt.Sprintf("Circuit-breaker skipped cooled-down model(s) `%s` -> starting stage `%s` on fallback `%s`.",
+				strings.Join(skipped, "`, `"), stage.ID, activeModel)
+			e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindGuardrail, "Model Fallback", note)
+			e.tracer.RecordSpan(ctx, domain.TraceSpan{
+				RunID:        st.runID,
+				RoomID:       rm.ID,
+				StageExecID:  stageExecID,
+				SpanKind:     domain.SpanKindModelFallback,
+				Name:         fmt.Sprintf("fallback:%s->%s", primaryModel, activeModel),
+				RoleID:       roleID,
+				ExecutorType: "system0",
+				ModelName:    activeModel,
+				Status:       domain.SpanStatusFallback,
+				ErrorMessage: note,
+			}, nil)
+		}
+	}
+
 	var outcome podOutcome
 	retryFeedback := feedback
-	for attemptNum := 1; attemptNum <= maxRetries+1; attemptNum++ {
-		if attemptNum > 1 {
+	guardrailAttempts := 0
+	transientRetries := 0
+	attemptSeq := 0
+	backoffs := e.transientBackoffs
+	if len(backoffs) == 0 {
+		backoffs = []time.Duration{10 * time.Second, 25 * time.Second}
+	}
+
+	for {
+		attemptSeq++
+		if attemptSeq > 1 && guardrailAttempts > 0 {
 			e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindGuardrail, "Guardrail Retry",
-				fmt.Sprintf("System 0/1 retrying stage `%s` (attempt %d/%d) after guardrail check.", stage.ID, attemptNum, maxRetries+1))
+				fmt.Sprintf("System 0/1 retrying stage `%s` (attempt %d/%d, model `%s`) after guardrail check.", stage.ID, guardrailAttempts+1, maxRetries+1, activeModel))
 		}
 
-		res, err := e.runSinglePodAttempt(ctx, st, stage, stageExecID, roleID, role, mode, wsMode, workerRoles, guard, attemptNum, promptOverride, retryFeedback, neutralOnly)
+		res, err := e.runSinglePodAttempt(ctx, st, stage, stageExecID, roleID, role, activeModel, activeOrch, mode, wsMode, workerRoles, guard, attemptSeq, promptOverride, retryFeedback, neutralOnly)
 		outcome = res
 		if err == nil && res.Succeeded {
 			return res, nil
 		}
 
-		// Consult System 1 when retries remain to determine whether retry or escalate is appropriate
-		if attemptNum <= maxRetries {
+		errText := firstNonEmpty(res.Result.ErrorMessage, res.GuardrailReport.Summary)
+		if err != nil && errText == "" {
+			errText = err.Error()
+		}
+		errClass := ClassifyPodFailure(res.Result.ExitCode, errText, res.Result.TimedOut, res.GuardrailReport.BudgetReason, res.GuardrailReport.ScopePassed, res.GuardrailReport.VerifyPassed)
+
+		// 1. Quota / rate-limit: trip shared circuit-breaker & switch immediately to next available fallback model (no guardrail retry burned).
+		if errClass == ErrClassQuota {
+			usedModels[strings.ToLower(activeModel)] = true
+			ttl := e.cooldowns.Trip(activeModel, errText)
+			nextModel := ""
+			for _, cand := range modelChain {
+				if usedModels[strings.ToLower(cand)] {
+					continue
+				}
+				if cooled, _, _ := e.cooldowns.IsCooledDown(cand); !cooled {
+					nextModel = cand
+					break
+				}
+			}
+			if nextModel != "" {
+				prevModel := activeModel
+				activeModel = nextModel
+				if !config.IsOrchestratorModel(activeModel) {
+					activeOrch = nil
+				}
+				note := fmt.Sprintf("Model `%s` hit quota (cooldown %s) -> switching stage `%s` immediately to fallback `%s`.", prevModel, ttl.Round(time.Minute), stage.ID, activeModel)
+				e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindGuardrail, "Model Fallback", note)
+				e.tracer.RecordSpan(ctx, domain.TraceSpan{
+					RunID:        st.runID,
+					RoomID:       rm.ID,
+					StageExecID:  stageExecID,
+					SpanKind:     domain.SpanKindModelFallback,
+					Name:         fmt.Sprintf("fallback:%s->%s", prevModel, activeModel),
+					RoleID:       roleID,
+					ExecutorType: "system0",
+					ModelName:    activeModel,
+					Status:       domain.SpanStatusFallback,
+					ErrorMessage: errText,
+				}, nil)
+				continue
+			}
+			// No fallback left -> fail fast instead of burning retries against an exhausted quota!
+			if err != nil {
+				return res, err
+			}
+			return res, fmt.Errorf("quota exhausted on stage %s (model %s, no fallback available): %s", stage.ID, activeModel, errText)
+		}
+
+		// 2. Transient network/auth error: short backoff retry without consuming guardrail retry budget.
+		if errClass == ErrClassTransient && transientRetries < len(backoffs) {
+			delay := backoffs[transientRetries]
+			transientRetries++
+			e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindGuardrail, "Transient Retry",
+				fmt.Sprintf("Transient network/auth error on stage `%s` (%s) — waiting %s before retry %d/%d.", stage.ID, summarizeOutput(errText, "network error"), delay, transientRetries, len(backoffs)))
+			if delay > 0 {
+				tm := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					tm.Stop()
+					return res, ctx.Err()
+				case <-tm.C:
+				}
+			}
+			continue
+		}
+
+		// 3. Guardrail / budget / verify failure: git-aware retry with concrete worktree context.
+		guardrailAttempts++
+		if guardrailAttempts <= maxRetries {
 			reason := res.GuardrailReport.Summary
 			if err != nil && reason == "" {
 				reason = err.Error()
 			}
-			retryFeedback = "Guardrail/verification failure from attempt " + fmt.Sprintf("%d: %s\n", attemptNum, reason)
+			retryFeedback = "Guardrail/verification failure from attempt " + fmt.Sprintf("%d: %s\n", attemptSeq, reason)
 			for _, vo := range res.GuardrailReport.VerifyOutputs {
 				if !vo.Passed {
 					retryFeedback += fmt.Sprintf("Failed verify cmd `%s` (exit %d):\n%s\n", vo.Command, vo.ExitCode, vo.Output)
@@ -97,10 +205,20 @@ func (e *Engine) executePodStage(
 			if len(res.GuardrailReport.ViolatingPaths) > 0 {
 				retryFeedback += "Violating paths (ROLLED BACK): " + strings.Join(res.GuardrailReport.ViolatingPaths, ", ") + "\n"
 			}
+			if strings.Contains(strings.ToLower(res.GuardrailReport.BudgetReason), "max_subagents") {
+				retryFeedback += "Prior attempt exceeded subagent budget — complete remaining verification/commits SOLO (0 subagents).\n"
+			}
+			if strings.Contains(strings.ToLower(res.GuardrailReport.BudgetReason), "timeout") {
+				retryFeedback += "Prior attempt timed out — continue strictly from existing commits on HEAD without re-implementing completed work.\n"
+			}
+			curRM := st.getRoom()
+			workDir := firstNonEmpty(curRM.WorktreePath, curRM.RepoPath)
+			if gitCtx := BuildGitAwareRetryContext(ctx, workDir, curRM.BaseBranch, st.artifactsSnapshot()); gitCtx != "" {
+				retryFeedback += "\n" + gitCtx
+			}
 			if len(e.drainSteers(rm.ID)) > 0 {
 				retryFeedback += "Incorporate latest human steer notes before continuing.\n"
 			}
-			// Fast deterministic/LLM check: skip retry if read_only cannot fix a fatal config issue
 			if stage.Pod != nil && guard.ReadOnly && res.Result.ExitCode == -1 {
 				break
 			}
@@ -121,6 +239,8 @@ func (e *Engine) runSinglePodAttempt(
 	stageExecID string,
 	roleID string,
 	role playbook.Role,
+	modelOverride string,
+	orchOverride *domain.RoleOrchestratorConfig,
 	mode string,
 	wsMode string,
 	workerRoles []string,
@@ -171,8 +291,11 @@ func (e *Engine) runSinglePodAttempt(
 	if stage.Pod != nil {
 		twIntegrity = strings.TrimSpace(stage.Pod.TeamworkIntegrity)
 	}
-	effModel := firstNonEmpty(role.EffectiveModel(), "gemini-4-neon-high")
+	effModel := firstNonEmpty(modelOverride, role.EffectiveModel(), "gemini-4-neon-high")
 	effEffort := role.EffectiveEffort()
+	if modelOverride != "" && modelOverride != role.EffectiveModel() {
+		effEffort = ""
+	}
 
 	ticket := domain.PodTicket{
 		ID:                domain.NewID("pod"),
@@ -185,7 +308,7 @@ func (e *Engine) runSinglePodAttempt(
 		Workspace:         wsMode,
 		Model:             effModel,
 		Effort:            effEffort,
-		Orchestrator:      role.Orchestrator,
+		Orchestrator:      orchOverride,
 		TeamworkIntegrity: twIntegrity,
 		WorkerRoles:       workerRoles,
 		Prompt:            renderedPrompt,
@@ -300,6 +423,22 @@ func (e *Engine) runSinglePodAttempt(
 			}
 			e.emitEvent(domain.SSEEvent{Type: "transcript.step", RoomID: rm.ID, Payload: ev})
 		},
+		OnSoftSteer: func(kind, msg string) {
+			e.postSystemMessage(ctx, rm.ID, st.runID, stageExecID, domain.MsgKindSteer, "Soft Budget Steer", msg)
+			e.tracer.RecordSpan(ctx, domain.TraceSpan{
+				RunID:        st.runID,
+				RoomID:       rm.ID,
+				StageExecID:  stageExecID,
+				AttemptID:    attemptID,
+				SpanKind:     domain.SpanKindSoftSteer,
+				Name:         "soft_steer:" + kind,
+				RoleID:       roleID,
+				ExecutorType: "system0",
+				ModelName:    ticket.Model,
+				Status:       domain.SpanStatusOK,
+				ErrorMessage: msg,
+			}, nil)
+		},
 	})
 	podEnded := time.Now()
 
@@ -349,6 +488,8 @@ func (e *Engine) runSinglePodAttempt(
 		RoomID:           rm.ID,
 		RunID:            st.runID,
 		StageExecID:      stageExecID,
+		StageID:          stage.ID,
+		RoleID:           roleID,
 		Passed:           allPassed,
 		ScopePassed:      scopeRes.Passed,
 		ChangedPaths:     scopeRes.ChangedPaths,

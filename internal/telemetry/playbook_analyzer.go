@@ -144,6 +144,14 @@ func AnalyzePlaybookEfficiency(playbookID string, inputs []PlaybookRunInput) dom
 			if sp.SpanKind == domain.SpanKindSystem1HITLTriage {
 				sys1ResSpans++
 			}
+			if sp.SpanKind == domain.SpanKindModelFallback {
+				report.TotalModelFallbacks++
+				continue
+			}
+			if sp.SpanKind == domain.SpanKindSoftSteer {
+				report.TotalSoftSteers++
+				continue
+			}
 
 			isFailedLeaf := (sp.Status == domain.SpanStatusError || sp.Status == domain.SpanStatusFallback) &&
 				!isWrapper && sp.SpanKind != domain.SpanKindLeadTool && sp.SpanKind != domain.SpanKindHumanSteer && sp.SpanKind != domain.SpanKindSubagent
@@ -375,6 +383,24 @@ func buildPlaybookHints(
 			Title:      fmt.Sprintf("Low prompt cache hit rate (%.1f%%)", rep.AvgCacheHitRate*100),
 			Detail:     "Frequent prompt mutations or uncached tool loops increase fresh input token consumption.",
 			Suggestion: "Keep system SOUL & SHARED_CONTEXT prefix stable and run multi-step verification via deterministic System 0 Guarded Chains.",
+		})
+	}
+	if rep.TotalModelFallbacks > 0 {
+		hints = append(hints, domain.PlaybookOptimizationHint{
+			Code:       "MODEL_FALLBACK_ACTIVE",
+			Severity:   "info",
+			Title:      fmt.Sprintf("System 0 circuit-breaker switched to fallback models %d time(s)", rep.TotalModelFallbacks),
+			Detail:     "Quota/rate-limit errors were absorbed automatically via role.fallback_models without burning retries.",
+			Suggestion: "If fallback triggers continuously, consider promoting the fallback model to primary until third-party quota resets.",
+		})
+	}
+	if rep.TotalSoftSteers > 0 {
+		hints = append(hints, domain.PlaybookOptimizationHint{
+			Code:       "SOFT_BUDGET_STEER_ACTIVE",
+			Severity:   "info",
+			Title:      fmt.Sprintf("System 0 delivered %d live soft-budget steer(s)", rep.TotalSoftSteers),
+			Detail:     "Pods received 80% timeout wrap-up or subagent ceiling warnings over live stdin before hitting hard kills.",
+			Suggestion: "If soft steers fire on most runs for a role, tighten stage scope or raise timeout_sec slightly.",
 		})
 	}
 	if rep.TotalBypassedLLMCalls > 0 {

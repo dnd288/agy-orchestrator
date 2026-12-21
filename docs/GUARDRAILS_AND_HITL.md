@@ -40,11 +40,17 @@ Every `pod` or `supervisor` stage carries a `PodGuardrails` contract (`pod.guard
 
 | Guardrail Field | Unit | Enforcement |
 | :--- | :--- | :--- |
-| `timeout_sec` | Seconds | Context timeout + process-group `SIGKILL` (`syscall.Kill(-pid, SIGKILL)`) |
+| `timeout_sec` | Seconds | Soft wrap-up live steer at `soft_wrapup_pct` (default **80%** when `>=120s`, `-1` to disable) + hard context timeout + process-group `SIGTERM`/`SIGKILL` (`ReapProcessGroup` + `ReapWorktreeProcesses` always run after exit) |
 | `max_turns` | Assistant turns | Incremented on stream events; cancels Pod on breach |
-| `max_subagents` | Child conversations | Cancels Pod if subagent/swarm count exceeds limit |
+| `max_subagents` | Child conversations | Tracked **live** via `TranscriptTailer`; `subagent_policy: hard` (default) cancels early on breach, `subagent_policy: warn` sends a live stdin warning steer without failing clean exit-0 commits |
 | `max_tokens` | `input + output` tokens | Fed live by both `stream-json` and `TranscriptTailer`; cancels Pod on breach |
 | `max_cost_usd` | USD | Cancels Pod immediately when reported cost exceeds ceiling |
+
+### Resilience: Model Fallback, Quota Circuit-Breaker & Git-Aware Retries (`resilience.go`)
+
+- **Role `fallback_models` + Shared Circuit-Breaker:** When a Pod fails with quota/rate-limit errors (`Third-party quota reached`, `429`, `resource_exhausted`), System 0 trips a server-wide cooldown (exact model + provider family such as `provider:claude`) and immediately switches to the next fallback model without consuming guardrail retries, recording a `model_fallback` span. Concurrent Batch Wave rooms automatically skip the cooled-down model on turn 1.
+- **Transient Network/Auth Backoff:** Transient transport/auth errors retry with short backoff (`10s -> 25s`) without burning guardrail retry slots.
+- **Git-Aware Retry Context:** Attempts `>= 2` automatically receive `git log --oneline base..HEAD`, `git status --short`, and already-persisted room artifacts so retry Pods resume cleanly from existing commits.
 
 ### Layer 4: Zero-Trust Verify (`verify.go`)
 

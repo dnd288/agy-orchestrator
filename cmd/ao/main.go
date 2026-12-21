@@ -34,6 +34,8 @@ func main() {
 		err = runAnalyze(args)
 	case "batch":
 		err = runBatch(args)
+	case "worktree":
+		err = runWorktree(args)
 	case "doctor":
 		err = runDoctor(args)
 	case "-h", "--help", "help":
@@ -57,7 +59,8 @@ Usage:
   ao setup [--yes] [--dry-run] [--port 3095] [--transport http|stdio]
   ao mcp
   ao exec [--scope read|pod|studio] [--room <id>] [--search] [<code> | --file <path> | --stdin]
-  ao batch --queue <path> --playbook <id> [--repo <path>] [--concurrency 2] [--dry-run] [--wait]
+  ao batch --queue <path> --playbook <id> [--repo <path>] [--concurrency 2] [--on-conflict pause_item|skip_merge|resolve_pod] [--dry-run] [--wait]
+  ao worktree list|prune [--repo <path>] [--base <branch>] [--include-unmerged] [--dry-run]
   ao validate <playbook.yaml> [...]
   ao import-workmesh <workmesh-playbook.yaml> [--out <ao-playbook.yaml>]
   ao run --playbook <id> --title <task> [--repo <path>] [--prompt <text>]

@@ -483,3 +483,109 @@ func TestWorkspaceManagerSerializedMergeConflictAndCleanup(t *testing.T) {
 		t.Fatalf("expected clean main repo after aborted conflict merge, got:\n%s", stOut)
 	}
 }
+
+func TestSoftWrapupSteerAndPostMergeVerifyRollback(t *testing.T) {
+	// 1. Soft Wrap-Up Steer triggers over live stdin before hard timeout
+	dir := t.TempDir()
+	mockBin := filepath.Join(dir, "mock-agy-wrap")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+IFS= read -r _
+echo '{"event":"init","conversation_id":"mock-wrap-1","init":{"model":"gemini-4-neon-high"}}'
+echo '{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","state":"ACTIVE","text_delta":"working"}}'
+if IFS= read -r steer_line; then
+  if echo "$steer_line" | grep -q 'WRAP-UP WARNING'; then
+    echo '{"event":"result","result":{"conversation_id":"mock-wrap-1","status":"SUCCESS","response":"wrapped up cleanly","usage":{"input_tokens":50,"output_tokens":10}}}'
+    exit 0
+  fi
+fi
+exit 1
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewPodRunner(NewSessionRegistry())
+	softSteers := 0
+	res, err := runner.Execute(context.Background(), PodExecRequest{
+		RoomID:           "rm_wrap",
+		RunID:            "run_wrap",
+		AttemptID:        "att_wrap",
+		BinaryPath:       mockBin,
+		WorkDir:          dir,
+		Prompt:           "long task",
+		Model:            "gemini-4-neon-high",
+		EnableStdinSteer: true,
+		Timeout:          5 * time.Second,
+		SoftWrapupDelay:  120 * time.Millisecond,
+		PodTicket:        domain.PodTicket{ID: "pod_wrap"},
+		OnSoftSteer:      func(kind, msg string) { softSteers++ },
+	})
+	if err != nil || res.ExitCode != 0 || res.SoftSteerCount != 1 || softSteers != 1 {
+		t.Fatalf("expected clean wrap-up after 1 soft steer, err=%v res=%+v softSteers=%d", err, res, softSteers)
+	}
+
+	// 2. Post-merge verify failure rolls back baseBranch & custom commit template works on pass
+	ctx := context.Background()
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "T"},
+		{"config", "user.email", "t@local"},
+	} {
+		if _, err := runGit(ctx, repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(repo, "base.txt"), []byte("v1\n"), 0o644)
+	_, _ = runGit(ctx, repo, "add", "-A")
+	_, _ = runGit(ctx, repo, "commit", "-m", "init")
+	baseSHA := NewWorkspaceManager("").GetHeadSHA(repo)
+
+	wm := NewWorkspaceManager(t.TempDir())
+	pw, err := wm.Prepare(ctx, domain.Room{ID: "rm_postver", WorkspaceMode: domain.WorkspaceGitWorktree, RepoPath: repo, BaseBranch: "main"}, "att1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(pw.WorkDir, "feat.txt"), []byte("ok\n"), 0o644)
+	_, _ = runGit(ctx, pw.WorkDir, "add", "-A")
+	_, _ = runGit(ctx, pw.WorkDir, "commit", "-m", "feat")
+
+	// Failing verify must roll back main to baseSHA
+	_, verr := wm.MergeAndFinalizeWithOptions(ctx, repo, pw.WorkDir, "main", pw.BranchName, pw.IsolatedGitMeta, MergeOptions{
+		CommitMessage:   "merge(feat-1): test (Closes #99)",
+		PostMergeVerify: []string{"exit 3"},
+	}, nil)
+	var pmErr *PostMergeVerifyError
+	if !errors.As(verr, &pmErr) {
+		t.Fatalf("expected *PostMergeVerifyError, got %v", verr)
+	}
+	if got := wm.GetHeadSHA(repo); got != baseSHA {
+		t.Fatalf("expected main rolled back to %s, got %s", baseSHA, got)
+	}
+
+	// Passing verify must keep custom commit message
+	sha, err := wm.MergeAndFinalizeWithOptions(ctx, repo, pw.WorkDir, "main", pw.BranchName, pw.IsolatedGitMeta, MergeOptions{
+		CommitMessage:   "merge(feat-1): test (Closes #99)",
+		PostMergeVerify: []string{"test -f feat.txt"},
+	}, nil)
+	if err != nil || sha == "" {
+		t.Fatalf("expected merge with passing verify to succeed: %v", err)
+	}
+	msg, _ := runGit(ctx, repo, "log", "-1", "--pretty=%s")
+	if strings.TrimSpace(msg) != "merge(feat-1): test (Closes #99)" {
+		t.Fatalf("unexpected commit msg: %q", msg)
+	}
+
+	// ListManagedWorktrees skips non-rm_* research worktrees
+	_ = os.MkdirAll(filepath.Join(repo, ".worktrees", "baike-research"), 0o755)
+	managed, err := ListManagedWorktrees(ctx, repo, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(managed) != 1 || managed[0].Name != "rm_postver" || !managed[0].MergedInto {
+		t.Fatalf("expected only merged rm_postver in managed list, got %+v", managed)
+	}
+}

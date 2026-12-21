@@ -197,6 +197,9 @@ Available inside stage `prompt` and `watch.command` blocks (expanded **after** w
 - `api_version` empty or `"ao/v1"`; `workspace_mode` in `scratch_ro | project_dir | git_worktree`
 - No duplicate stage IDs; all `depends_on` references exist and form an **acyclic** dependency graph
 - `role.orchestrator.planner` and `role.orchestrator.executor` must NOT themselves be orchestrator models
+- `role.fallback_models` normalized & deduplicated (auto-fallback chain used by System 0 Quota Circuit-Breaker)
+- `pod.guardrails.subagent_policy` in `hard | warn`; `soft_wrapup_pct` in `-1`, `0` (default `80`), or `50..95`
+- `batch.on_merge_conflict` in `pause_item | skip_merge | resolve_pod`; `batch.resolver_role` must reference a defined role; supports `ignored_overlap_paths`, `merge_commit_template`, and `post_merge_verify`
 - `pod.mode` in `single | subagent | workflow | swarm | boost | teamwork`, and `pod.teamwork_integrity` in `development | demo | benchmark`
 - `command_gate.cmd` non-empty and free of destructive commands (`git push --force`, `git push -f`, `rm -rf /`, `git reset --hard`)
 - `watch` validation: `watch.command` passes `IsReadOnlyWatchCommand`, positive `interval`/`timeout`/`command_timeout`, `max_polls` in `0..100000`, `mode` in `once | loop`, `on_timeout` in `suspend | fail | skip`, valid non-self `on_trigger`, and non-empty `trigger_when`

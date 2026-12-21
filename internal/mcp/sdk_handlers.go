@@ -576,6 +576,8 @@ func (s *Server) sdkGetRoom(ctx context.Context, args []any, boundRoomID string)
 		lg := detail.GuardrailReports[n-1]
 		latestGuardrail = map[string]any{
 			"id":               lg.ID,
+			"stageId":          lg.StageID,
+			"roleId":           lg.RoleID,
 			"passed":           lg.Passed,
 			"scopePassed":      lg.ScopePassed,
 			"permissionPassed": lg.PermissionPassed,
@@ -1650,19 +1652,22 @@ func (s *Server) sdkStartBatch(ctx context.Context, args []any) (any, error) {
 		m = asMap(args[0])
 	}
 	req := runtime.BatchStartRequest{
-		PlaybookID:      mapStr(m, "playbookId", "playbook_id"),
-		Title:           mapStr(m, "title"),
-		RepoPath:        mapStr(m, "repoPath", "repo_path"),
-		BaseBranch:      mapStr(m, "baseBranch", "base_branch"),
-		WorkspaceMode:   mapStr(m, "workspaceMode", "workspace_mode"),
-		QueueFile:       mapStr(m, "queueFile", "queue_file"),
-		OnlyItems:       mapStrSlice(m, "onlyItems", "only_items"),
-		BatchFilter:     mapStr(m, "batchFilter", "batch_filter"),
-		Limit:           mapInt(m, 0, "limit"),
-		IncludeDone:     mapBool(m, "includeDone", "include_done"),
-		MaxConcurrency:  mapInt(m, 2, "maxConcurrency", "max_concurrency"),
-		OnMergeConflict: mapStr(m, "onMergeConflict", "on_merge_conflict"),
-		DryRun:          mapBool(m, "dryRun", "dry_run"),
+		PlaybookID:          mapStr(m, "playbookId", "playbook_id"),
+		Title:               mapStr(m, "title"),
+		RepoPath:            mapStr(m, "repoPath", "repo_path"),
+		BaseBranch:          mapStr(m, "baseBranch", "base_branch"),
+		WorkspaceMode:       mapStr(m, "workspaceMode", "workspace_mode"),
+		QueueFile:           mapStr(m, "queueFile", "queue_file"),
+		OnlyItems:           mapStrSlice(m, "onlyItems", "only_items"),
+		BatchFilter:         mapStr(m, "batchFilter", "batch_filter"),
+		Limit:               mapInt(m, 0, "limit"),
+		IncludeDone:         mapBool(m, "includeDone", "include_done"),
+		MaxConcurrency:      mapInt(m, 2, "maxConcurrency", "max_concurrency"),
+		IgnoredOverlapPaths: mapStrSlice(m, "ignoredOverlapPaths", "ignored_overlap_paths"),
+		MergeCommitTemplate: mapStr(m, "mergeCommitTemplate", "merge_commit_template"),
+		PostMergeVerify:     mapStrSlice(m, "postMergeVerify", "post_merge_verify"),
+		OnMergeConflict:     mapStr(m, "onMergeConflict", "on_merge_conflict"),
+		DryRun:              mapBool(m, "dryRun", "dry_run"),
 	}
 	for _, k := range []string{"autoMerge", "auto_merge"} {
 		if v, ok := m[k].(bool); ok {
@@ -1677,12 +1682,21 @@ func (s *Server) sdkStartBatch(ctx context.Context, args []any) (any, error) {
 		}
 	}
 	if rawItems, ok := m["items"]; ok && rawItems != nil {
-		if b, merr := json.Marshal(rawItems); merr == nil {
-			var specs []runtime.BatchItemSpec
-			if uerr := json.Unmarshal(b, &specs); uerr != nil {
-				return nil, fmt.Errorf("decode items: %w", uerr)
+		// Friendly DX: when queueFile is provided and items is an array of string keys, treat as onlyItems filter.
+		if req.QueueFile != "" {
+			if strKeys := mapStrSlice(m, "items"); len(strKeys) > 0 {
+				req.OnlyItems = append(req.OnlyItems, strKeys...)
+				rawItems = nil
 			}
-			req.Items = specs
+		}
+		if rawItems != nil {
+			if b, merr := json.Marshal(rawItems); merr == nil {
+				var specs []runtime.BatchItemSpec
+				if uerr := json.Unmarshal(b, &specs); uerr != nil {
+					return nil, fmt.Errorf("decode items: %w", uerr)
+				}
+				req.Items = specs
+			}
 		}
 	}
 	return s.opts.Engine.StartBatch(ctx, req)

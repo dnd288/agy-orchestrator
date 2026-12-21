@@ -129,6 +129,19 @@ func TestBudgetTrackerAndZeroTrustVerify(t *testing.T) {
 		t.Fatalf("expected subagents=3 to breach")
 	}
 
+	// SubagentPolicyWarn records warning without breaching clean pods
+	warnBreached := false
+	btWarn := NewBudgetTracker(domain.PodGuardrails{
+		MaxSubagents:   2,
+		SubagentPolicy: domain.SubagentPolicyWarn,
+	}, func(r string) { warnBreached = true })
+	if ok, _ := btWarn.SetSubagents(5); !ok || warnBreached {
+		t.Fatalf("expected warn policy not to breach")
+	}
+	if warned, cnt, lim := btWarn.SubagentWarning(); !warned || cnt != 5 || lim != 2 {
+		t.Fatalf("expected SubagentWarning=(true,5,2), got (%v,%d,%d)", warned, cnt, lim)
+	}
+
 	ok, outs := RunZeroTrustVerify(context.Background(), t.TempDir(), domain.PodGuardrails{
 		VerifyCommands: []string{"echo hello && true", "exit 2"},
 	})

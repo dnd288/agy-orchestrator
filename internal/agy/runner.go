@@ -43,9 +43,11 @@ type PodExecRequest struct {
 	BrainDir          string
 	MCPURL            string
 	Timeout           time.Duration
+	SoftWrapupDelay   time.Duration // optional override for tests (0 = derive from SoftWrapupPct / default 80%)
 	Budget            *guardrail.BudgetTracker
 	OnDelta           func(string)
 	OnTranscriptEvent func(TranscriptEvent)
+	OnSoftSteer       func(kind, message string)
 }
 
 type PodExecResult struct {
@@ -67,6 +69,8 @@ type PodExecResult struct {
 	TTFTMs            int64
 	TimedOut          bool
 	BudgetBreached    bool
+	SoftSteerCount    int
+	ReapedProcesses   int
 	ErrorMessage      string
 }
 
@@ -310,18 +314,85 @@ func (p *PodRunner) Execute(ctx context.Context, req PodExecRequest) (PodExecRes
 		}
 	}
 
+	var softSteerMu sync.Mutex
+	softSteerCount := 0
+	subagentWarnedLive := false
+	emitSoftSteer := func(kind, msg string) {
+		if handle.SendSteer(msg) == nil {
+			softSteerMu.Lock()
+			softSteerCount++
+			softSteerMu.Unlock()
+			if req.OnSoftSteer != nil {
+				req.OnSoftSteer(kind, msg)
+			}
+		}
+	}
+
+	// Soft Wrap-Up Steer timer (default at 80% of timeout when >= 120s and stdin steering enabled)
+	wrapCtx, wrapCancel := context.WithCancel(execCtx)
+	defer wrapCancel()
+	var wrapWG sync.WaitGroup
+	if req.EnableStdinSteer {
+		wrapDelay := req.SoftWrapupDelay
+		if wrapDelay <= 0 {
+			pct := req.PodTicket.Guardrails.SoftWrapupPct
+			if pct == 0 && timeout >= 2*time.Minute {
+				pct = 80
+			}
+			if pct >= 50 && pct <= 95 && timeout > 0 {
+				wrapDelay = time.Duration(float64(timeout) * float64(pct) / 100.0)
+			}
+		}
+		if wrapDelay > 0 && wrapDelay < timeout {
+			remaining := timeout - wrapDelay
+			wrapWG.Add(1)
+			go func() {
+				defer wrapWG.Done()
+				tm := time.NewTimer(wrapDelay)
+				defer tm.Stop()
+				select {
+				case <-wrapCtx.Done():
+					return
+				case <-tm.C:
+					msg := fmt.Sprintf("[AO SYSTEM 0 WRAP-UP WARNING] Approaching stage timeout (%s remaining). Stop extra polish and do NOT spawn new subagents. Run final required checks, commit clean changes, write your target artifact via ao_execute, and exit cleanly.", remaining.Round(time.Second))
+					emitSoftSteer("soft_wrapup_timeout", msg)
+				}
+			}()
+		}
+	}
+
 	tailCtx, tailCancel := context.WithCancel(execCtx)
 	defer tailCancel()
-	tailer := NewTranscriptTailer(req.BrainDir, func(ev TranscriptEvent) {
+	var tailer *TranscriptTailer
+	tailer = NewTranscriptTailer(req.BrainDir, func(ev TranscriptEvent) {
 		if req.Budget != nil {
 			if ok, _ := req.Budget.UpdateUsage(ev.InputTokens, ev.OutputTokens, 0); !ok {
 				cancel()
 			}
-			children := 0
-			if req.PodTicket.AgyConversationID != "" {
-				// Best-effort live child count tracked by tailer
+			rootID := handle.ConversationID()
+			if rootID != "" && req.PodTicket.Guardrails.MaxSubagents > 0 {
+				liveChildren := len(tailer.ChildConversationIDs(rootID))
+				limit := req.PodTicket.Guardrails.MaxSubagents
+				if strings.EqualFold(strings.TrimSpace(req.PodTicket.Guardrails.SubagentPolicy), domain.SubagentPolicyWarn) {
+					if liveChildren >= limit {
+						_, _ = req.Budget.SetSubagents(liveChildren)
+						softSteerMu.Lock()
+						already := subagentWarnedLive
+						if !already {
+							subagentWarnedLive = true
+						}
+						softSteerMu.Unlock()
+						if !already && req.EnableStdinSteer {
+							msg := fmt.Sprintf("[AO SYSTEM 0 SUBAGENT LIMIT WARNING] Subagent count reached %d/%d. Do NOT spawn additional subagents; complete remaining tasks solo.", liveChildren, limit)
+							emitSoftSteer("subagent_warn", msg)
+						}
+					}
+				} else if liveChildren > limit {
+					if ok, _ := req.Budget.SetSubagents(liveChildren); !ok {
+						cancel()
+					}
+				}
 			}
-			_ = children
 		}
 		if req.OnTranscriptEvent != nil {
 			req.OnTranscriptEvent(ev)
@@ -377,8 +448,16 @@ func (p *PodRunner) Execute(ctx context.Context, req PodExecRequest) (PodExecRes
 	}
 
 	waitErr := cmd.Wait()
+	wrapCancel()
+	wrapWG.Wait()
 	tailCancel()
 	tailWG.Wait()
+
+	// Always reap process group & stray worktree child servers (e.g. vite/esbuild/dotnet) even on exit 0.
+	if cmd.Process != nil {
+		ReapProcessGroup(cmd.Process.Pid)
+	}
+	reaped := ReapWorktreeProcesses(req.WorkDir)
 
 	parsed := parser.Finalize()
 	rootConv := firstNonEmptyStr(parsed.ConversationID, req.ResumeConvID)
@@ -440,6 +519,8 @@ func (p *PodRunner) Execute(ctx context.Context, req PodExecRequest) (PodExecRes
 		TTFTMs:            ttftMs,
 		TimedOut:          timedOut,
 		BudgetBreached:    budgetBreached,
+		SoftSteerCount:    func() int { softSteerMu.Lock(); defer softSteerMu.Unlock(); return softSteerCount }(),
+		ReapedProcesses:   reaped,
 		ErrorMessage:      errMsg,
 	}
 	if waitErr != nil && res.ErrorMessage != "" {

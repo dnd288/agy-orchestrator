@@ -53,7 +53,10 @@ func runBatch(args []string) error {
 	includeDone := fs.Bool("include-done", false, "Include already-done queue items")
 	autoMerge := fs.Bool("auto-merge", true, "Auto-merge succeeded git_worktree rooms into baseBranch")
 	avoidOverlap := fs.Bool("avoid-overlap", true, "Avoid running items with overlapping expected_paths concurrently")
-	onConflict := fs.String("on-conflict", "pause_item", "Merge conflict policy: pause_item | skip_merge")
+	ignoreOverlapCSV := fs.String("ignore-overlap", "", "Comma-separated path prefixes ignored during overlap detection")
+	mergeTemplate := fs.String("merge-template", "", "Commit message template for auto-merge (supports {{item.change_id}}, {{item.github_issue}})")
+	postVerifyCSV := fs.String("post-merge-verify", "", "Semicolon-separated commands to run after each auto-merge (rolls back on failure)")
+	onConflict := fs.String("on-conflict", "", "Merge conflict policy: pause_item | skip_merge | resolve_pod (defaults to playbook batch policy or pause_item)")
 	dryRun := fs.Bool("dry-run", false, "Compute and print topological waves without starting rooms")
 	wait := fs.Bool("wait", false, "Poll batch status until completion")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -80,21 +83,37 @@ func runBatch(args []string) error {
 		}
 	}
 
+	var ignoreOverlap []string
+	for _, part := range strings.Split(*ignoreOverlapCSV, ",") {
+		if tr := strings.TrimSpace(part); tr != "" {
+			ignoreOverlap = append(ignoreOverlap, tr)
+		}
+	}
+	var postVerify []string
+	for _, part := range strings.Split(*postVerifyCSV, ";") {
+		if tr := strings.TrimSpace(part); tr != "" {
+			postVerify = append(postVerify, tr)
+		}
+	}
+
 	req := runtime.BatchStartRequest{
-		PlaybookID:       strings.TrimSpace(*pbID),
-		Title:            strings.TrimSpace(*title),
-		RepoPath:         absRepo,
-		BaseBranch:       strings.TrimSpace(*baseBranch),
-		QueueFile:        absQueue,
-		OnlyItems:        onlyItems,
-		BatchFilter:      strings.TrimSpace(*batchFilter),
-		Limit:            *limit,
-		IncludeDone:      *includeDone,
-		MaxConcurrency:   *concurrency,
-		AutoMerge:        autoMerge,
-		AvoidPathOverlap: avoidOverlap,
-		OnMergeConflict:  strings.TrimSpace(*onConflict),
-		DryRun:           *dryRun,
+		PlaybookID:          strings.TrimSpace(*pbID),
+		Title:               strings.TrimSpace(*title),
+		RepoPath:            absRepo,
+		BaseBranch:          strings.TrimSpace(*baseBranch),
+		QueueFile:           absQueue,
+		OnlyItems:           onlyItems,
+		BatchFilter:         strings.TrimSpace(*batchFilter),
+		Limit:               *limit,
+		IncludeDone:         *includeDone,
+		MaxConcurrency:      *concurrency,
+		AutoMerge:           autoMerge,
+		AvoidPathOverlap:    avoidOverlap,
+		IgnoredOverlapPaths: ignoreOverlap,
+		MergeCommitTemplate: strings.TrimSpace(*mergeTemplate),
+		PostMergeVerify:     postVerify,
+		OnMergeConflict:     strings.TrimSpace(*onConflict),
+		DryRun:              *dryRun,
 	}
 
 	if *dryRun {
@@ -182,7 +201,7 @@ func runBatchList(cfg *config.Config, args []string) error {
 		return err
 	}
 	for _, b := range out.Batches {
-		fmt.Printf("%s  %-14s  wave %d/%d  conc=%d  %s\n", b.ID, b.Status, b.CurrentWave, b.TotalWaves, b.MaxConcurrency, b.Title)
+		fmt.Printf("%s  %-14s  wave %d/%d  items %d/%d (fail=%d)  conc=%d  %s\n", b.ID, b.Status, b.CurrentWave, b.TotalWaves, b.CompletedItems, b.TotalItems, b.FailedItems, b.MaxConcurrency, b.Title)
 	}
 	return nil
 }

@@ -130,3 +130,31 @@ func TestAnalyzePlaybookEfficiencyCrossRunAndHints(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzePlaybookResilienceSpansFallbackAndSoftSteer(t *testing.T) {
+	inputs := []PlaybookRunInput{
+		{
+			Room: domain.Room{ID: "rm_fb", Title: "fb-task"},
+			Run:  domain.Run{ID: "run_fb", RoomID: "rm_fb", Status: domain.RunCompleted, StartedAt: "2026-12-21T10:00:00Z"},
+			Spans: []domain.TraceSpan{
+				{ID: "s1", SpanKind: domain.SpanKindModelFallback, RoleID: "reviewer", ModelName: "gemini-4-carbon-medium", Status: domain.SpanStatusFallback},
+				{ID: "s2", SpanKind: domain.SpanKindSoftSteer, RoleID: "builder", ModelName: "gemini-pro-orchestrator-neon", Status: domain.SpanStatusOK},
+				{ID: "s3", SpanKind: domain.SpanKindPod, RoleID: "reviewer", ModelName: "gemini-4-carbon-medium", Status: domain.SpanStatusOK, InputTokens: 10000, OutputTokens: 1000, DurationMs: 2000},
+			},
+		},
+	}
+	rep := AnalyzePlaybookEfficiency("tdah-openspec-tuning", inputs)
+	if rep.TotalModelFallbacks != 1 || rep.TotalSoftSteers != 1 {
+		t.Fatalf("expected fallbacks=1 softSteers=1, got %+v", rep)
+	}
+	if rep.TotalWasteTokens != 0 || rep.TotalRetries != 0 {
+		t.Fatalf("expected resilience System 0 spans not to inflate waste/retries, got waste=%d retries=%d", rep.TotalWasteTokens, rep.TotalRetries)
+	}
+	codes := map[string]bool{}
+	for _, h := range rep.Recommendations {
+		codes[h.Code] = true
+	}
+	if !codes["MODEL_FALLBACK_ACTIVE"] || !codes["SOFT_BUDGET_STEER_ACTIVE"] {
+		t.Fatalf("expected MODEL_FALLBACK_ACTIVE and SOFT_BUDGET_STEER_ACTIVE hints, got %+v", rep.Recommendations)
+	}
+}

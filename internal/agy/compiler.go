@@ -193,8 +193,9 @@ func RenderPodContractMarkdown(opts CompileOptions) string {
 	}
 	b.WriteString(fmt.Sprintf("- **Scope Violation Action:** `%s`\n", firstNonEmptyStr(g.OnScopeViolation, domain.ScopeViolationRollbackAndFail)))
 	if g.TimeoutSec > 0 || g.MaxTurns > 0 || g.MaxSubagents > 0 || g.MaxTokens > 0 || g.MaxCostUSD > 0 {
-		b.WriteString(fmt.Sprintf("- **Hard Budget Caps:** timeout=%ds, max_turns=%d, max_subagents=%d, max_tokens=%d, max_cost=$%.2f\n",
-			g.TimeoutSec, g.MaxTurns, g.MaxSubagents, g.MaxTokens, g.MaxCostUSD))
+		subPol := firstNonEmptyStr(g.SubagentPolicy, domain.SubagentPolicyHard)
+		b.WriteString(fmt.Sprintf("- **Budget Caps:** timeout=%ds (soft wrap-up steer at ~80%%), max_turns=%d, max_subagents=%d (%s), max_tokens=%d, max_cost=$%.2f\n",
+			g.TimeoutSec, g.MaxTurns, g.MaxSubagents, subPol, g.MaxTokens, g.MaxCostUSD))
 	}
 	if len(g.VerifyCommands) > 0 {
 		b.WriteString("- **System 0 Zero-Trust Verify Commands (re-run on HEAD after exit):**\n")

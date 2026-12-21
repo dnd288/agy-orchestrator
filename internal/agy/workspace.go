@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"agy-orchestrator/internal/domain"
 )
@@ -30,6 +31,27 @@ func (e *MergeConflictError) Error() string {
 }
 
 func (e *MergeConflictError) Unwrap() error { return e.Err }
+
+// PostMergeVerifyError indicates a post-merge verification command failed and baseBranch was rolled back cleanly.
+type PostMergeVerifyError struct {
+	Command    string
+	Branch     string
+	BaseBranch string
+	Output     string
+	Err        error
+}
+
+func (e *PostMergeVerifyError) Error() string {
+	return fmt.Sprintf("post-merge verify failed (%s) merging %s into %s (rolled back): %s", e.Command, e.Branch, e.BaseBranch, strings.TrimSpace(e.Output))
+}
+
+func (e *PostMergeVerifyError) Unwrap() error { return e.Err }
+
+type MergeOptions struct {
+	CommitMessage   string
+	PostMergeVerify []string
+	VerifyTimeout   time.Duration
+}
 
 // WorkspaceManager prepares isolated workdirs (git_worktree, project_dir, or scratch_ro) and merges branches.
 type WorkspaceManager struct {
@@ -227,6 +249,11 @@ func (wm *WorkspaceManager) MergeWorktree(ctx context.Context, repoPath, worktre
 
 // MergeAndFinalize merges branchName into baseBranch under per-repo mutex protection and optionally runs afterMerge (still holding the repo lock).
 func (wm *WorkspaceManager) MergeAndFinalize(ctx context.Context, repoPath, worktreePath, baseBranch, branchName string, isolated bool, afterMerge func(mergeSHA string) error) (string, error) {
+	return wm.MergeAndFinalizeWithOptions(ctx, repoPath, worktreePath, baseBranch, branchName, isolated, MergeOptions{}, afterMerge)
+}
+
+// MergeAndFinalizeWithOptions merges branchName into baseBranch with custom commit message & optional post-merge verification (auto-rolling back baseBranch on verify failure).
+func (wm *WorkspaceManager) MergeAndFinalizeWithOptions(ctx context.Context, repoPath, worktreePath, baseBranch, branchName string, isolated bool, opts MergeOptions, afterMerge func(mergeSHA string) error) (string, error) {
 	if strings.TrimSpace(baseBranch) == "" {
 		baseBranch = "main"
 	}
@@ -255,6 +282,15 @@ func (wm *WorkspaceManager) MergeAndFinalize(ctx context.Context, repoPath, work
 		return "", fmt.Errorf("repoPath and branchName are required for merge")
 	}
 
+	mergeMsg := strings.TrimSpace(opts.CommitMessage)
+	if mergeMsg == "" {
+		mergeMsg = fmt.Sprintf("Merge branch '%s' into %s", branchName, baseBranch)
+	}
+	verifyTimeout := opts.VerifyTimeout
+	if verifyTimeout <= 0 {
+		verifyTimeout = 5 * time.Minute
+	}
+
 	var finalSHA string
 	err := wm.WithRepoLock(repoPath, func() error {
 		if isolated && strings.TrimSpace(worktreePath) != "" {
@@ -267,7 +303,8 @@ func (wm *WorkspaceManager) MergeAndFinalize(ctx context.Context, repoPath, work
 		if _, err := runGit(ctx, repoPath, "checkout", baseBranch); err != nil {
 			return fmt.Errorf("checkout baseBranch %s: %w", baseBranch, err)
 		}
-		if _, merr := runGit(ctx, repoPath, "merge", "--no-ff", branchName, "-m", fmt.Sprintf("Merge branch '%s' into %s", branchName, baseBranch)); merr != nil {
+		preMergeSHA := wm.GetHeadSHA(repoPath)
+		if _, merr := runGit(ctx, repoPath, "merge", "--no-ff", branchName, "-m", mergeMsg); merr != nil {
 			confOut, _ := runGit(ctx, repoPath, "diff", "--name-only", "--diff-filter=U")
 			var conflictFiles []string
 			for _, ln := range strings.Split(confOut, "\n") {
@@ -286,6 +323,33 @@ func (wm *WorkspaceManager) MergeAndFinalize(ctx context.Context, repoPath, work
 			}
 			return fmt.Errorf("merge %s into %s: %w", branchName, baseBranch, merr)
 		}
+		for _, verifyCmd := range opts.PostMergeVerify {
+			vc := strings.TrimSpace(verifyCmd)
+			if vc == "" {
+				continue
+			}
+			vctx, vcancel := context.WithTimeout(ctx, verifyTimeout)
+			cmd := exec.CommandContext(vctx, "sh", "-c", vc)
+			cmd.Dir = repoPath
+			outBytes, verr := cmd.CombinedOutput()
+			vcancel()
+			if verr != nil {
+				if preMergeSHA != "" {
+					_, _ = runGit(context.Background(), repoPath, "reset", "--hard", preMergeSHA)
+				}
+				outStr := string(outBytes)
+				if len(outStr) > 1200 {
+					outStr = outStr[len(outStr)-1200:]
+				}
+				return &PostMergeVerifyError{
+					Command:    vc,
+					Branch:     branchName,
+					BaseBranch: baseBranch,
+					Output:     outStr,
+					Err:        verr,
+				}
+			}
+		}
 		finalSHA = wm.GetHeadSHA(repoPath)
 		if afterMerge != nil {
 			if cerr := afterMerge(finalSHA); cerr != nil {
@@ -298,7 +362,48 @@ func (wm *WorkspaceManager) MergeAndFinalize(ctx context.Context, repoPath, work
 	return finalSHA, err
 }
 
-// RemoveWorktree cleanly removes a linked worktree or isolated clone without touching repoPath.
+// StartWorktreeConflictMerge starts merging baseBranch into the item's worktree branch (leaving conflict markers
+// strictly inside worktreePath for a scoped conflict-resolver Pod to resolve without touching repoPath/baseBranch).
+func (wm *WorkspaceManager) StartWorktreeConflictMerge(ctx context.Context, repoPath, worktreePath, baseBranch string, isolated bool) ([]string, error) {
+	if strings.TrimSpace(worktreePath) == "" || strings.TrimSpace(baseBranch) == "" {
+		return nil, fmt.Errorf("worktreePath and baseBranch are required")
+	}
+	targetRef := baseBranch
+	if isolated && strings.TrimSpace(repoPath) != "" {
+		if _, err := runGit(ctx, worktreePath, "fetch", repoPath, baseBranch+":refs/remotes/ao-base/"+baseBranch); err != nil {
+			return nil, fmt.Errorf("fetch base %s into isolated worktree: %w", baseBranch, err)
+		}
+		targetRef = "refs/remotes/ao-base/" + baseBranch
+	}
+	_, merr := runGit(ctx, worktreePath, "merge", "--no-commit", "--no-ff", targetRef)
+	if merr == nil {
+		// Clean merge with no conflicts — commit it
+		_, _ = runGit(ctx, worktreePath, "commit", "-m", fmt.Sprintf("chore(ao): sync %s before batch merge", baseBranch))
+		return nil, nil
+	}
+	confOut, _ := runGit(ctx, worktreePath, "diff", "--name-only", "--diff-filter=U")
+	var files []string
+	for _, ln := range strings.Split(confOut, "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			files = append(files, t)
+		}
+	}
+	if len(files) == 0 {
+		_, _ = runGit(ctx, worktreePath, "merge", "--abort")
+		return nil, merr
+	}
+	return files, nil
+}
+
+// AbortWorktreeMerge cleanly aborts an in-progress conflict merge inside worktreePath.
+func (wm *WorkspaceManager) AbortWorktreeMerge(ctx context.Context, worktreePath string) {
+	if strings.TrimSpace(worktreePath) == "" {
+		return
+	}
+	_, _ = runGit(ctx, worktreePath, "merge", "--abort")
+}
+
+// RemoveWorktree cleanly reaps stray child processes and removes a linked worktree or isolated clone without touching repoPath.
 func (wm *WorkspaceManager) RemoveWorktree(ctx context.Context, repoPath, worktreePath string, isolated bool) error {
 	wt := strings.TrimSpace(worktreePath)
 	if wt == "" {
@@ -309,6 +414,7 @@ func (wm *WorkspaceManager) RemoveWorktree(ctx context.Context, repoPath, worktr
 	if absRepo != "" && filepath.Clean(absWT) == filepath.Clean(absRepo) {
 		return fmt.Errorf("refusing to remove main repo path %s as worktree", absWT)
 	}
+	ReapWorktreeProcesses(absWT)
 	if !isolated && absRepo != "" {
 		return wm.WithRepoLock(absRepo, func() error {
 			if _, err := runGit(ctx, absRepo, "worktree", "remove", "--force", absWT); err == nil {
@@ -323,6 +429,94 @@ func (wm *WorkspaceManager) RemoveWorktree(ctx context.Context, repoPath, worktr
 		})
 	}
 	return os.RemoveAll(absWT)
+}
+
+// ManagedWorktreeInfo describes one ao-managed worktree under <repo>/.worktrees/rm_*.
+type ManagedWorktreeInfo struct {
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Branch     string `json:"branch"`
+	Linked     bool   `json:"linked"`
+	Dirty      bool   `json:"dirty"`
+	MergedInto bool   `json:"mergedInto"`
+	RoomID     string `json:"roomId"`
+}
+
+// ListManagedWorktrees lists ao-managed .worktrees/rm_* directories (never touching research or user-created worktrees).
+func ListManagedWorktrees(ctx context.Context, repoPath, baseBranch string) ([]ManagedWorktreeInfo, error) {
+	absRepo, err := filepath.Abs(strings.TrimSpace(repoPath))
+	if err != nil {
+		return nil, err
+	}
+	wtRoot := filepath.Join(absRepo, ".worktrees")
+	entries, err := os.ReadDir(wtRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []ManagedWorktreeInfo{}, nil
+		}
+		return nil, err
+	}
+	if strings.TrimSpace(baseBranch) == "" {
+		if br, berr := runGit(ctx, absRepo, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil {
+			baseBranch = strings.TrimSpace(br)
+		}
+	}
+	mergedSet := map[string]bool{}
+	if baseBranch != "" {
+		if out, merr := runGit(ctx, absRepo, "branch", "--merged", baseBranch, "--format=%(refname:short)"); merr == nil {
+			for _, ln := range strings.Split(out, "\n") {
+				if t := strings.TrimSpace(ln); t != "" {
+					mergedSet[t] = true
+				}
+			}
+		}
+	}
+
+	var out []ManagedWorktreeInfo
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "rm_") {
+			continue
+		}
+		wtPath := filepath.Join(wtRoot, e.Name())
+		info := ManagedWorktreeInfo{
+			Name:   e.Name(),
+			Path:   wtPath,
+			RoomID: e.Name(),
+			Linked: isLinkedWorktree(wtPath),
+		}
+		if br, berr := runGit(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil {
+			info.Branch = strings.TrimSpace(br)
+		}
+		if st, serr := runGit(ctx, wtPath, "status", "--porcelain"); serr == nil && strings.TrimSpace(st) != "" {
+			info.Dirty = true
+		}
+		if info.Branch != "" && mergedSet[info.Branch] {
+			info.MergedInto = true
+		} else if info.Branch == "" {
+			// Check if ao/<roomId> branch is already merged or deleted
+			cand := "ao/" + e.Name()
+			if mergedSet[cand] {
+				info.Branch = cand
+				info.MergedInto = true
+			}
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+// DeleteBranch removes a local ao/* branch cleanly after its worktree has been removed.
+func DeleteManagedBranch(ctx context.Context, repoPath, branch string, force bool) error {
+	br := strings.TrimSpace(branch)
+	if !strings.HasPrefix(br, "ao/") {
+		return nil
+	}
+	flag := "-d"
+	if force {
+		flag = "-D"
+	}
+	_, err := runGit(ctx, repoPath, "branch", flag, br)
+	return err
 }
 
 func (wm *WorkspaceManager) GetHeadSHA(dir string) string {

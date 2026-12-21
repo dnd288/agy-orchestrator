@@ -150,7 +150,7 @@ var sdkCatalog = []sdkMethodDoc{
 		Category:  "read",
 		Scope:     "read",
 		Signature: "ao.listBatches(opts?: {status?, limit?: number})",
-		Summary:   "List System 0 Batch Wave runs.",
+		Summary:   "List System 0 Batch Wave runs including completedItems, failedItems, startedAt, and finishedAt.",
 		Returns:   "{batches: Array<BatchRun>}",
 	},
 	{
@@ -323,8 +323,8 @@ var sdkCatalog = []sdkMethodDoc{
 		Name:      "startBatch",
 		Category:  "studio",
 		Scope:     "studio",
-		Signature: "ao.startBatch({playbookId, repoPath, queueFile?|items?, maxConcurrency?, baseBranch?, autoMerge?, avoidPathOverlap?, dryRun?})",
-		Summary:   "Schedule & execute dependency-ordered parallel War-Room waves with serialized auto-merge.",
+		Signature: "ao.startBatch({playbookId, repoPath, queueFile?, onlyItems?: string[], items?, maxConcurrency?, baseBranch?, autoMerge?, avoidPathOverlap?, ignoredOverlapPaths?, mergeCommitTemplate?, postMergeVerify?, onMergeConflict?: 'pause_item'|'skip_merge'|'resolve_pod', dryRun?})",
+		Summary:   "Schedule & execute dependency-ordered parallel War-Room waves with smart serialized auto-merge, post-merge verify rollback, and optional Helium conflict-resolver Pod.",
 		Returns:   "BatchDetail {batch, items, waves}",
 	},
 	{

@@ -463,9 +463,16 @@ roles:
     skills: [ao-pod-discipline]
   reviewer:
     archetype: neutral-reviewer
-    model: claude-sonnet-5-5-high
+    model: claude-opus-5-5-high
+    fallback_models: [gemini-4-carbon-medium, gemini-4-carbon-low] # auto-fallback on quota + shared circuit-breaker
     read_only: true
     skills: [ao-pod-discipline, ao-adversarial-review]
+batch:                           # optional System 0 Batch Wave policy
+  ignored_overlap_paths: []
+  merge_commit_template: "merge({{item.change_id}}): integrate verified change (Closes #{{item.github_issue}})"
+  post_merge_verify: ["go test ./..."]
+  on_merge_conflict: resolve_pod # pause_item | skip_merge | resolve_pod
+  resolver_model: gemini-helium-high
 stages:
   - id: build
     kind: pod                   # pod | command_gate | decision_gate | review_loop | supervisor | hitl_gate | watch
@@ -482,8 +489,10 @@ stages:
         on_scope_violation: rollback_and_fail
         read_only: false
         timeout_sec: 900
+        soft_wrapup_pct: 80     # live wrap-up steer at 80% timeout (50..95, -1 to disable)
         max_turns: 8
         max_subagents: 4
+        subagent_policy: warn   # hard (default) | warn (live steer warning, no retroactive kill on exit 0)
         verify_commands: ["go test ./..."]
   - id: wait_feedback
     kind: watch                 # 0-token System 0 async gate

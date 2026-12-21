@@ -99,22 +99,32 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 				kpis.GuardrailBlockCount++
 				guardrailSpanIDs = append(guardrailSpanIDs, sp.ID)
 			}
+		case domain.SpanKindSoftSteer:
+			kpis.System0GateCount++
+			kpis.BypassedLLMCalls++
+		case domain.SpanKindModelFallback:
+			kpis.System0GateCount++
+			kpis.FallbackCount++
 		}
 
-		if sp.Status == domain.SpanStatusError || sp.Status == domain.SpanStatusFallback {
-			kpis.ErrorSpanCount++
-		}
-		if sp.Status == domain.SpanStatusFallback {
-			kpis.FallbackCount++
-			kpis.RetryCount++
-			kpis.WasteDurationMs += sp.DurationMs
-			kpis.WasteCostUSD += sp.CostUSD
-			retrySpanIDs = append(retrySpanIDs, sp.ID)
-		} else if sp.Status == domain.SpanStatusError && (sp.SpanKind == domain.SpanKindAttempt || sp.SpanKind == domain.SpanKindPod) {
-			kpis.RetryCount++
-			kpis.WasteDurationMs += sp.DurationMs
-			kpis.WasteCostUSD += sp.CostUSD
-			retrySpanIDs = append(retrySpanIDs, sp.ID)
+		if sp.SpanKind == domain.SpanKindModelFallback || sp.SpanKind == domain.SpanKindSoftSteer {
+			// System 0 resilience actions are tracked separately and should not inflate LLM error/retry waste counts.
+		} else {
+			if sp.Status == domain.SpanStatusError || sp.Status == domain.SpanStatusFallback {
+				kpis.ErrorSpanCount++
+			}
+			if sp.Status == domain.SpanStatusFallback {
+				kpis.FallbackCount++
+				kpis.RetryCount++
+				kpis.WasteDurationMs += sp.DurationMs
+				kpis.WasteCostUSD += sp.CostUSD
+				retrySpanIDs = append(retrySpanIDs, sp.ID)
+			} else if sp.Status == domain.SpanStatusError && (sp.SpanKind == domain.SpanKindAttempt || sp.SpanKind == domain.SpanKindPod) {
+				kpis.RetryCount++
+				kpis.WasteDurationMs += sp.DurationMs
+				kpis.WasteCostUSD += sp.CostUSD
+				retrySpanIDs = append(retrySpanIDs, sp.ID)
+			}
 		}
 
 		kr := byKindMap[sp.SpanKind]

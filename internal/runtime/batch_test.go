@@ -48,9 +48,16 @@ func TestComputeBatchWavesAndOverlap(t *testing.T) {
 		t.Fatalf("expected cycle error, got %v", err)
 	}
 
-	// Path overlap ignores shared files like tuning-queue.json & cultivation_rules.json
-	if hasPathOverlap([]string{"openspec/tuning-queue.json", "data/cultivation_rules.json", "src/TDAH.Domain/Alchemy/**"}, []string{"openspec/tuning-queue.json", "data/cultivation_rules.json", "src/TDAH.Domain/Forging/**"}) {
-		t.Fatalf("expected disjoint domain slices not to overlap")
+	// Path overlap ignores explicitly configured shared paths while detecting unignored collisions.
+	if !hasPathOverlap([]string{"data/cultivation_rules.json", "src/A/**"}, []string{"data/cultivation_rules.json", "src/B/**"}) {
+		t.Fatalf("expected shared path without ignored list to count as overlapping")
+	}
+	if hasPathOverlap(
+		[]string{"openspec/tuning-queue.json", "data/cultivation_rules.json", "src/TDAH.Domain/Alchemy/**"},
+		[]string{"openspec/tuning-queue.json", "data/cultivation_rules.json", "src/TDAH.Domain/Forging/**"},
+		[]string{"openspec/tuning-queue.json", "data/cultivation_rules.json"},
+	) {
+		t.Fatalf("expected disjoint domain slices with configured ignored paths not to overlap")
 	}
 	if !hasPathOverlap([]string{"src/TDAH.Domain/Combat/**"}, []string{"src/TDAH.Domain/Combat/Engine.cs"}) {
 		t.Fatalf("expected parent dir glob and child file to overlap")
@@ -257,5 +264,134 @@ echo "{{vars.content}}" > "{{vars.file}}" && git add "{{vars.file}}" && git comm
 	}
 	if qCommit["TUNE-01"] == "" || qCommit["TUNE-03"] == "" {
 		t.Fatalf("expected completed_commit populated in queue, got %+v", qCommit)
+	}
+
+	// Verify ListBatchRuns populates completedItems & failedItems
+	runsList, err := st.ListBatchRuns(ctx, "", 10)
+	if err != nil || len(runsList) != 1 || runsList[0].CompletedItems != 3 || runsList[0].FailedItems != 2 {
+		t.Fatalf("expected CompletedItems=3 FailedItems=2 in ListBatchRuns, got %+v (err=%v)", runsList, err)
+	}
+}
+
+func TestBatchResolvePodHandlesMergeConflictAndCommitTemplate(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "T"},
+		{"config", "user.email", "t@local"},
+	} {
+		if _, err := runGitCmd(ctx, repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(repo, "shared.txt"), []byte("header\n"), 0o644)
+	_, _ = runGitCmd(ctx, repo, "add", "-A")
+	_, _ = runGitCmd(ctx, repo, "commit", "-m", "init")
+
+	mockBin := filepath.Join(tmp, "mock-agy-resolve")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+LINE=""
+if [[ "$*" == *"--input-format"* ]]; then
+  IFS= read -r LINE || true
+fi
+if echo "$LINE" | grep -q 'Resolve ONLY the git merge conflicts'; then
+  printf "header\nfrom-A\nfrom-B\n" > shared.txt
+  git add shared.txt
+  git commit --no-edit >/dev/null
+  echo '{"event":"result","result":{"conversation_id":"c-res","status":"SUCCESS","response":"resolved conflict","usage":{"input_tokens":40,"output_tokens":10}}}'
+  exit 0
+fi
+if echo "$LINE" | grep -q 'ITEM_A'; then
+  printf "header\nfrom-A\n" > shared.txt
+  git add shared.txt
+  git commit -m "feat: A (#101)" >/dev/null
+else
+  printf "header\nfrom-B\n" > shared.txt
+  git add shared.txt
+  git commit -m "feat: B (#102)" >/dev/null
+fi
+echo '{"event":"result","result":{"conversation_id":"c-item","status":"SUCCESS","response":"ok","usage":{"input_tokens":50,"output_tokens":10}}}'
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	orchOff := false
+	pb := playbook.Playbook{
+		APIVersion:    "ao/v1",
+		ID:            "resolve-pb",
+		Name:          "Resolve Test",
+		WorkspaceMode: domain.WorkspaceGitWorktree,
+		Orchestrator:  playbook.OrchestratorConfig{Enabled: &orchOff},
+		Batch: &playbook.BatchPolicyConfig{
+			MergeCommitTemplate: "merge({{item.change_id}}): integrate (Closes #{{item.github_issue}})",
+			PostMergeVerify:     []string{"test -f shared.txt"},
+			OnMergeConflict:     "resolve_pod",
+			ResolverModel:       "gemini-helium-high",
+		},
+		Roles: map[string]playbook.Role{
+			"builder": {Label: "Builder", Mention: "@builder", Model: "gemini-helium-high"},
+		},
+		Stages: []playbook.Stage{
+			{ID: "work", Kind: "pod", Role: "builder", Prompt: "{{room.title}}", Pod: &playbook.PodConfig{Mode: domain.PodModeSingle, Guardrails: domain.PodGuardrails{TimeoutSec: 60}}},
+		},
+	}
+
+	eng := NewEngine(EngineOpts{
+		Store:     st,
+		Config:    &config.Config{DataDir: tmp, AgyBinary: mockBin},
+		Playbooks: map[string]playbook.Playbook{pb.ID: pb},
+		Tracer:    telemetry.NewTracer(telemetry.TracerOpts{Store: st}),
+	})
+	autoTrue := true
+	avoidFalse := false
+	detail, err := eng.StartBatch(ctx, BatchStartRequest{
+		PlaybookID:       pb.ID,
+		RepoPath:         repo,
+		BaseBranch:       "main",
+		MaxConcurrency:   2,
+		AutoMerge:        &autoTrue,
+		AvoidPathOverlap: &avoidFalse,
+		Items: []BatchItemSpec{
+			{Key: "A", Title: "ITEM_A", Prompt: "ITEM_A", Vars: map[string]string{"change_id": "chg-a", "github_issue": "101"}},
+			{Key: "B", Title: "ITEM_B", Prompt: "ITEM_B", Vars: map[string]string{"change_id": "chg-b", "github_issue": "102"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	var final domain.BatchDetail
+	for time.Now().Before(deadline) {
+		d, _ := st.GetBatchDetail(ctx, detail.Batch.ID)
+		final = d
+		if d.Batch.Status == domain.BatchCompleted || d.Batch.Status == domain.BatchPartialFailed || d.Batch.Status == domain.BatchFailed {
+			break
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	if final.Batch.Status != domain.BatchCompleted || final.Batch.CompletedItems != 2 || final.Batch.FailedItems != 0 {
+		t.Fatalf("expected COMPLETED with resolve_pod merging both conflicting items, got status=%s items=%+v", final.Batch.Status, final.Items)
+	}
+	content, _ := os.ReadFile(filepath.Join(repo, "shared.txt"))
+	if !strings.Contains(string(content), "from-A") || !strings.Contains(string(content), "from-B") {
+		t.Fatalf("expected merged shared.txt containing both from-A and from-B, got %q", string(content))
+	}
+	logOut, _ := runGitCmd(ctx, repo, "log", "--oneline", "-n", "5")
+	if !strings.Contains(logOut, "Closes #101") || !strings.Contains(logOut, "Closes #102") {
+		t.Fatalf("expected custom merge commit templates in git log, got:\n%s", logOut)
 	}
 }

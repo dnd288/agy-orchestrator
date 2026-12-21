@@ -34,6 +34,8 @@ func (s *Store) CreateBatchRun(ctx context.Context, b *domain.BatchRun, items []
 		b.OnMergeConflict = "pause_item"
 	}
 	b.TotalItems = len(items)
+	b.IgnoredOverlapPathsJSON = mustJSON(b.IgnoredOverlapPaths, "[]")
+	b.PostMergeVerifyJSON = mustJSON(b.PostMergeVerify, "[]")
 	b.PreSatisfiedJSON = mustJSON(b.PreSatisfied, "[]")
 	b.MetadataJSON = mustJSON(b.Metadata, "{}")
 
@@ -46,11 +48,13 @@ func (s *Store) CreateBatchRun(ctx context.Context, b *domain.BatchRun, items []
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO batch_runs (
 			id, parent_room_id, playbook_id, title, repo_path, base_branch, workspace_mode,
-			queue_file_path, max_concurrency, auto_merge, avoid_path_overlap, on_merge_conflict,
+			queue_file_path, max_concurrency, auto_merge, avoid_path_overlap,
+			ignored_overlap_json, merge_commit_template, post_merge_verify_json, on_merge_conflict,
 			status, current_wave, total_waves, total_items, pre_satisfied_json, metadata_json, started_at, finished_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ID, nullStr(b.ParentRoomID), b.PlaybookID, b.Title, b.RepoPath, b.BaseBranch, b.WorkspaceMode,
-		nullStr(b.QueueFilePath), b.MaxConcurrency, boolToInt(b.AutoMerge), boolToInt(b.AvoidPathOverlap), b.OnMergeConflict,
+		nullStr(b.QueueFilePath), b.MaxConcurrency, boolToInt(b.AutoMerge), boolToInt(b.AvoidPathOverlap),
+		b.IgnoredOverlapPathsJSON, nullStr(b.MergeCommitTemplate), b.PostMergeVerifyJSON, b.OnMergeConflict,
 		b.Status, b.CurrentWave, b.TotalWaves, b.TotalItems, b.PreSatisfiedJSON, b.MetadataJSON, b.StartedAt, nullStr(b.FinishedAt),
 	)
 	if err != nil {
@@ -93,33 +97,48 @@ func (s *Store) CreateBatchRun(ctx context.Context, b *domain.BatchRun, items []
 
 func scanBatchRun(scan func(dest ...any) error) (domain.BatchRun, error) {
 	var b domain.BatchRun
-	var parentRoom, queuePath, finished sql.NullString
+	var parentRoom, queuePath, mergeTpl, finished sql.NullString
+	var ignoredJSON, postVerifyJSON sql.NullString
 	var autoMerge, avoidOverlap int
 	err := scan(
 		&b.ID, &parentRoom, &b.PlaybookID, &b.Title, &b.RepoPath, &b.BaseBranch, &b.WorkspaceMode,
-		&queuePath, &b.MaxConcurrency, &autoMerge, &avoidOverlap, &b.OnMergeConflict,
-		&b.Status, &b.CurrentWave, &b.TotalWaves, &b.TotalItems, &b.PreSatisfiedJSON, &b.MetadataJSON, &b.StartedAt, &finished,
+		&queuePath, &b.MaxConcurrency, &autoMerge, &avoidOverlap,
+		&ignoredJSON, &mergeTpl, &postVerifyJSON, &b.OnMergeConflict,
+		&b.Status, &b.CurrentWave, &b.TotalWaves, &b.TotalItems,
+		&b.CompletedItems, &b.FailedItems,
+		&b.PreSatisfiedJSON, &b.MetadataJSON, &b.StartedAt, &finished,
 	)
 	if err != nil {
 		return b, err
 	}
 	b.ParentRoomID = parentRoom.String
 	b.QueueFilePath = queuePath.String
+	b.MergeCommitTemplate = mergeTpl.String
 	b.FinishedAt = finished.String
 	b.AutoMerge = autoMerge == 1
 	b.AvoidPathOverlap = avoidOverlap == 1
+	b.IgnoredOverlapPathsJSON = ignoredJSON.String
+	b.PostMergeVerifyJSON = postVerifyJSON.String
+	_ = json.Unmarshal([]byte(b.IgnoredOverlapPathsJSON), &b.IgnoredOverlapPaths)
+	_ = json.Unmarshal([]byte(b.PostMergeVerifyJSON), &b.PostMergeVerify)
 	_ = json.Unmarshal([]byte(b.PreSatisfiedJSON), &b.PreSatisfied)
 	b.Metadata = map[string]any{}
 	_ = json.Unmarshal([]byte(b.MetadataJSON), &b.Metadata)
 	return b, nil
 }
 
+const batchRunSelectCols = `
+		SELECT br.id, br.parent_room_id, br.playbook_id, br.title, br.repo_path, br.base_branch, br.workspace_mode,
+			br.queue_file_path, br.max_concurrency, br.auto_merge, br.avoid_path_overlap,
+			br.ignored_overlap_json, br.merge_commit_template, br.post_merge_verify_json, br.on_merge_conflict,
+			br.status, br.current_wave, br.total_waves, br.total_items,
+			COALESCE((SELECT COUNT(*) FROM batch_items bi WHERE bi.batch_id = br.id AND bi.status = 'SUCCEEDED'), 0),
+			COALESCE((SELECT COUNT(*) FROM batch_items bi WHERE bi.batch_id = br.id AND bi.status IN ('FAILED', 'MERGE_CONFLICT', 'SKIPPED', 'CANCELLED', 'INTERRUPTED')), 0),
+			br.pre_satisfied_json, br.metadata_json, br.started_at, br.finished_at
+		FROM batch_runs br`
+
 func (s *Store) GetBatchRun(ctx context.Context, id string) (domain.BatchRun, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, parent_room_id, playbook_id, title, repo_path, base_branch, workspace_mode,
-			queue_file_path, max_concurrency, auto_merge, avoid_path_overlap, on_merge_conflict,
-			status, current_wave, total_waves, total_items, pre_satisfied_json, metadata_json, started_at, finished_at
-		FROM batch_runs WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, batchRunSelectCols+` WHERE br.id = ?`, id)
 	return scanBatchRun(row.Scan)
 }
 
@@ -127,16 +146,13 @@ func (s *Store) ListBatchRuns(ctx context.Context, status string, limit int) ([]
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, parent_room_id, playbook_id, title, repo_path, base_branch, workspace_mode,
-			queue_file_path, max_concurrency, auto_merge, avoid_path_overlap, on_merge_conflict,
-			status, current_wave, total_waves, total_items, pre_satisfied_json, metadata_json, started_at, finished_at
-		FROM batch_runs`
+	q := batchRunSelectCols
 	var args []any
 	if strings.TrimSpace(status) != "" {
-		q += ` WHERE status = ?`
+		q += ` WHERE br.status = ?`
 		args = append(args, strings.TrimSpace(status))
 	}
-	q += ` ORDER BY started_at DESC LIMIT ?`
+	q += ` ORDER BY br.started_at DESC LIMIT ?`
 	args = append(args, limit)
 
 	rows, err := s.db.QueryContext(ctx, q, args...)

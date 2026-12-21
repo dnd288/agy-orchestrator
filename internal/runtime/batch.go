@@ -11,6 +11,7 @@ import (
 
 	"agy-orchestrator/internal/agy"
 	"agy-orchestrator/internal/domain"
+	"agy-orchestrator/internal/playbook"
 	"agy-orchestrator/internal/store"
 )
 
@@ -25,22 +26,25 @@ type BatchItemSpec struct {
 }
 
 type BatchStartRequest struct {
-	PlaybookID       string          `json:"playbookId"`
-	Title            string          `json:"title,omitempty"`
-	RepoPath         string          `json:"repoPath"`
-	BaseBranch       string          `json:"baseBranch,omitempty"`
-	WorkspaceMode    string          `json:"workspaceMode,omitempty"`
-	QueueFile        string          `json:"queueFile,omitempty"`
-	OnlyItems        []string        `json:"onlyItems,omitempty"`
-	BatchFilter      string          `json:"batchFilter,omitempty"`
-	Limit            int             `json:"limit,omitempty"`
-	IncludeDone      bool            `json:"includeDone,omitempty"`
-	Items            []BatchItemSpec `json:"items,omitempty"`
-	MaxConcurrency   int             `json:"maxConcurrency,omitempty"`
-	AutoMerge        *bool           `json:"autoMerge,omitempty"`
-	AvoidPathOverlap *bool           `json:"avoidPathOverlap,omitempty"`
-	OnMergeConflict  string          `json:"onMergeConflict,omitempty"` // pause_item | skip_merge
-	DryRun           bool            `json:"dryRun,omitempty"`
+	PlaybookID          string          `json:"playbookId"`
+	Title               string          `json:"title,omitempty"`
+	RepoPath            string          `json:"repoPath"`
+	BaseBranch          string          `json:"baseBranch,omitempty"`
+	WorkspaceMode       string          `json:"workspaceMode,omitempty"`
+	QueueFile           string          `json:"queueFile,omitempty"`
+	OnlyItems           []string        `json:"onlyItems,omitempty"`
+	BatchFilter         string          `json:"batchFilter,omitempty"`
+	Limit               int             `json:"limit,omitempty"`
+	IncludeDone         bool            `json:"includeDone,omitempty"`
+	Items               []BatchItemSpec `json:"items,omitempty"`
+	MaxConcurrency      int             `json:"maxConcurrency,omitempty"`
+	AutoMerge           *bool           `json:"autoMerge,omitempty"`
+	AvoidPathOverlap    *bool           `json:"avoidPathOverlap,omitempty"`
+	IgnoredOverlapPaths []string        `json:"ignoredOverlapPaths,omitempty"`
+	MergeCommitTemplate string          `json:"mergeCommitTemplate,omitempty"`
+	PostMergeVerify     []string        `json:"postMergeVerify,omitempty"`
+	OnMergeConflict     string          `json:"onMergeConflict,omitempty"` // pause_item | skip_merge | resolve_pod
+	DryRun              bool            `json:"dryRun,omitempty"`
 }
 
 // ComputeBatchWaves performs topological wave assignment (Wave 1, Wave 2, ...) and rejects unknown deps or cycles.
@@ -145,11 +149,6 @@ func ComputeBatchWaves(specs []BatchItemSpec, preSatisfied []string) ([]domain.B
 	return out, waveNum, nil
 }
 
-var sharedBatchIgnoredPaths = map[string]bool{
-	"openspec/tuning-queue.json": true,
-	"data/cultivation_rules.json": true,
-}
-
 func normBatchPathPrefix(p string) string {
 	clean := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
 	clean = strings.Trim(clean, "/")
@@ -170,20 +169,28 @@ func normBatchPathPrefix(p string) string {
 	return clean
 }
 
-func hasPathOverlap(a, b []string) bool {
+func hasPathOverlap(a, b []string, ignored ...[]string) bool {
 	if len(a) == 0 || len(b) == 0 {
 		return false
+	}
+	ignoreSet := map[string]bool{}
+	for _, list := range ignored {
+		for _, p := range list {
+			if n := normBatchPathPrefix(p); n != "" && n != "*" {
+				ignoreSet[n] = true
+			}
+		}
 	}
 	var pa, pb []string
 	for _, p := range a {
 		n := normBatchPathPrefix(p)
-		if n != "" && !sharedBatchIgnoredPaths[n] {
+		if n != "" && !ignoreSet[n] {
 			pa = append(pa, n)
 		}
 	}
 	for _, p := range b {
 		n := normBatchPathPrefix(p)
-		if n != "" && !sharedBatchIgnoredPaths[n] {
+		if n != "" && !ignoreSet[n] {
 			pb = append(pb, n)
 		}
 	}
@@ -311,31 +318,59 @@ func (e *Engine) StartBatch(ctx context.Context, req BatchStartRequest) (domain.
 		avoidOverlap = *req.AvoidPathOverlap
 	}
 	wsMode := firstNonEmpty(req.WorkspaceMode, domain.WorkspaceGitWorktree)
-	conflictPolicy := firstNonEmpty(req.OnMergeConflict, "pause_item")
+	var pbBatch *playbook.BatchPolicyConfig
+	if pb, ok := e.GetPlaybook(req.PlaybookID); ok {
+		pbBatch = pb.Batch
+	}
+	ignoredOverlap := append([]string(nil), req.IgnoredOverlapPaths...)
+	if len(ignoredOverlap) == 0 && pbBatch != nil {
+		ignoredOverlap = append(ignoredOverlap, pbBatch.IgnoredOverlapPaths...)
+	}
+	if queuePath != "" {
+		if rel, rerr := filepath.Rel(repoPath, queuePath); rerr == nil && !strings.HasPrefix(rel, "..") {
+			ignoredOverlap = append(ignoredOverlap, filepath.ToSlash(rel))
+		}
+	}
+	mergeCommitTpl := strings.TrimSpace(req.MergeCommitTemplate)
+	if mergeCommitTpl == "" && pbBatch != nil {
+		mergeCommitTpl = strings.TrimSpace(pbBatch.MergeCommitTemplate)
+	}
+	postMergeVerify := append([]string(nil), req.PostMergeVerify...)
+	if len(postMergeVerify) == 0 && pbBatch != nil {
+		postMergeVerify = append(postMergeVerify, pbBatch.PostMergeVerify...)
+	}
+	conflictPolicy := strings.TrimSpace(req.OnMergeConflict)
+	if conflictPolicy == "" && pbBatch != nil {
+		conflictPolicy = strings.TrimSpace(pbBatch.OnMergeConflict)
+	}
+	conflictPolicy = firstNonEmpty(conflictPolicy, "pause_item")
 	switch conflictPolicy {
-	case "pause_item", "skip_merge":
+	case "pause_item", "skip_merge", "resolve_pod":
 	default:
-		return domain.BatchDetail{}, fmt.Errorf("invalid onMergeConflict %q (expected pause_item|skip_merge)", conflictPolicy)
+		return domain.BatchDetail{}, fmt.Errorf("invalid onMergeConflict %q (expected pause_item|skip_merge|resolve_pod)", conflictPolicy)
 	}
 	baseBranch := firstNonEmpty(req.BaseBranch, detectGitBranch(ctx, repoPath))
 	title := firstNonEmpty(req.Title, fmt.Sprintf("%s batch (%d items)", req.PlaybookID, len(items)))
 
 	batch := domain.BatchRun{
-		PlaybookID:       req.PlaybookID,
-		Title:            title,
-		RepoPath:         repoPath,
-		BaseBranch:       baseBranch,
-		WorkspaceMode:    wsMode,
-		QueueFilePath:    queuePath,
-		MaxConcurrency:   maxConc,
-		AutoMerge:        autoMerge,
-		AvoidPathOverlap: avoidOverlap,
-		OnMergeConflict:  conflictPolicy,
-		Status:           domain.BatchRunning,
-		CurrentWave:      1,
-		TotalWaves:       totalWaves,
-		TotalItems:       len(items),
-		PreSatisfied:     preSatisfied,
+		PlaybookID:          req.PlaybookID,
+		Title:               title,
+		RepoPath:            repoPath,
+		BaseBranch:          baseBranch,
+		WorkspaceMode:       wsMode,
+		QueueFilePath:       queuePath,
+		MaxConcurrency:      maxConc,
+		AutoMerge:           autoMerge,
+		AvoidPathOverlap:    avoidOverlap,
+		IgnoredOverlapPaths: ignoredOverlap,
+		MergeCommitTemplate: mergeCommitTpl,
+		PostMergeVerify:     postMergeVerify,
+		OnMergeConflict:     conflictPolicy,
+		Status:              domain.BatchRunning,
+		CurrentWave:         1,
+		TotalWaves:          totalWaves,
+		TotalItems:          len(items),
+		PreSatisfied:        preSatisfied,
 	}
 
 	if req.DryRun {
@@ -607,7 +642,7 @@ func (e *Engine) runBatchLoop(ctx context.Context, batch domain.BatchRun) {
 				if batch.AvoidPathOverlap && activeCount > 0 {
 					conflictActive := false
 					for _, ap := range activePaths {
-						if hasPathOverlap(cand.ExpectedPaths, ap) {
+						if hasPathOverlap(cand.ExpectedPaths, ap, batch.IgnoredOverlapPaths) {
 							conflictActive = true
 							break
 						}
@@ -723,26 +758,67 @@ func (e *Engine) runBatchLoop(ctx context.Context, batch domain.BatchRun) {
 	}
 }
 
+func renderMergeCommitTemplate(tpl string, batch domain.BatchRun, it *domain.BatchItem, branchName string) string {
+	t := strings.TrimSpace(tpl)
+	if t == "" {
+		return ""
+	}
+	changeID := ""
+	issue := ""
+	if it != nil && it.Vars != nil {
+		changeID = strings.TrimSpace(it.Vars["change_id"])
+		issue = strings.TrimSpace(it.Vars["github_issue"])
+	}
+	if changeID == "" && it != nil {
+		changeID = it.ItemKey
+	}
+	repl := strings.NewReplacer(
+		"{{item.key}}", it.ItemKey,
+		"{{item.title}}", it.Title,
+		"{{item.change_id}}", changeID,
+		"{{item.github_issue}}", issue,
+		"{{branch}}", branchName,
+		"{{base}}", batch.BaseBranch,
+	)
+	out := strings.TrimSpace(repl.Replace(t))
+	// Clean empty issue suffix like "(Closes #)" if github_issue was empty
+	out = strings.ReplaceAll(out, " (Closes #)", "")
+	out = strings.ReplaceAll(out, "(Closes #)", "")
+	return strings.TrimSpace(out)
+}
+
 func (e *Engine) finalizeSucceededBatchItem(ctx context.Context, batch domain.BatchRun, it *domain.BatchItem, rm domain.Room) {
 	if batch.AutoMerge && batch.WorkspaceMode == domain.WorkspaceGitWorktree && rm.WorktreePath != "" {
 		it.Status = domain.BatchItemMerging
 		_ = e.store.UpdateBatchItem(context.Background(), it)
 		e.emitEvent(domain.SSEEvent{Type: "batch.item_updated", RoomID: batch.ParentRoomID, Payload: it})
 
-		sha, merr := e.workspaceMgr.MergeAndFinalize(
-			ctx,
-			rm.RepoPath,
-			rm.WorktreePath,
-			batch.BaseBranch,
-			rm.BranchName,
-			rm.IsolatedGitMeta,
-			func(mergeSHA string) error {
-				if batch.QueueFilePath != "" {
-					return SyncQueueFileItemDone(ctx, rm.RepoPath, batch.QueueFilePath, it.ItemKey, mergeSHA)
-				}
-				return nil
-			},
+		mergeOpts := agy.MergeOptions{
+			CommitMessage:   renderMergeCommitTemplate(batch.MergeCommitTemplate, batch, it, rm.BranchName),
+			PostMergeVerify: batch.PostMergeVerify,
+		}
+		afterMerge := func(mergeSHA string) error {
+			if batch.QueueFilePath != "" {
+				return SyncQueueFileItemDone(ctx, rm.RepoPath, batch.QueueFilePath, it.ItemKey, mergeSHA)
+			}
+			return nil
+		}
+
+		sha, merr := e.workspaceMgr.MergeAndFinalizeWithOptions(
+			ctx, rm.RepoPath, rm.WorktreePath, batch.BaseBranch, rm.BranchName, rm.IsolatedGitMeta, mergeOpts, afterMerge,
 		)
+		if merr != nil {
+			var mce *agy.MergeConflictError
+			if errors.As(merr, &mce) && batch.OnMergeConflict == "resolve_pod" {
+				if rerr := e.resolveBatchMergeConflict(ctx, batch, it, rm, mce); rerr == nil {
+					sha, merr = e.workspaceMgr.MergeAndFinalizeWithOptions(
+						ctx, rm.RepoPath, rm.WorktreePath, batch.BaseBranch, rm.BranchName, rm.IsolatedGitMeta, mergeOpts, afterMerge,
+					)
+				} else {
+					merr = fmt.Errorf("%v (resolve_pod failed: %v)", merr, rerr)
+				}
+			}
+		}
 		if merr != nil {
 			var mce *agy.MergeConflictError
 			var conflictFiles []string
@@ -765,6 +841,7 @@ func (e *Engine) finalizeSucceededBatchItem(ctx context.Context, batch domain.Ba
 		_ = e.store.UpdateRoomStatus(context.Background(), rm.ID, domain.RoomMerged)
 		e.emitEvent(domain.SSEEvent{Type: "room.status", RoomID: rm.ID, Payload: map[string]string{"status": domain.RoomMerged}})
 		_ = e.workspaceMgr.RemoveWorktree(context.Background(), rm.RepoPath, rm.WorktreePath, rm.IsolatedGitMeta)
+		_ = agy.DeleteManagedBranch(context.Background(), rm.RepoPath, rm.BranchName, false)
 		it.MergeSHA = sha
 	}
 
@@ -772,4 +849,93 @@ func (e *Engine) finalizeSucceededBatchItem(ctx context.Context, batch domain.Ba
 	it.FinishedAt = domain.NowRFC3339()
 	_ = e.store.UpdateBatchItem(context.Background(), it)
 	e.emitEvent(domain.SSEEvent{Type: "batch.item_updated", RoomID: batch.ParentRoomID, Payload: it})
+}
+
+func (e *Engine) resolveBatchMergeConflict(ctx context.Context, batch domain.BatchRun, it *domain.BatchItem, rm domain.Room, mce *agy.MergeConflictError) error {
+	conflictFiles, err := e.workspaceMgr.StartWorktreeConflictMerge(ctx, rm.RepoPath, rm.WorktreePath, batch.BaseBranch, rm.IsolatedGitMeta)
+	if err != nil {
+		return err
+	}
+	if len(conflictFiles) == 0 {
+		return nil // clean merge into worktree!
+	}
+
+	resolverModel := "gemini-helium-high"
+	if pb, ok := e.GetPlaybook(firstNonEmpty(it.PlaybookID, batch.PlaybookID)); ok && pb.Batch != nil {
+		if strings.TrimSpace(pb.Batch.ResolverModel) != "" {
+			resolverModel = strings.TrimSpace(pb.Batch.ResolverModel)
+		} else if rr := strings.TrimSpace(pb.Batch.ResolverRole); rr != "" {
+			if r, rok := pb.Roles[rr]; rok && r.EffectiveModel() != "" {
+				resolverModel = r.EffectiveModel()
+			}
+		}
+	}
+
+	e.postSystemMessage(ctx, rm.ID, it.RunID, "", domain.MsgKindGuardrail, "Conflict Resolver Pod",
+		fmt.Sprintf("Spawning scoped Helium conflict-resolver Pod (`%s`) on %d file(s): `%s`.", resolverModel, len(conflictFiles), strings.Join(conflictFiles, "`, `")))
+
+	prompt := fmt.Sprintf(
+		"Resolve ONLY the git merge conflicts in `%s` after merging `%s` into this worktree branch `%s`.\n"+
+			"Conflicting files (ALLOWED SCOPE ONLY): `%s`.\n"+
+			"Rules:\n"+
+			"1. Preserve BOTH sides' verified changes cleanly (never drop features or tests from `%s` or from item `%s`).\n"+
+			"2. Remove all conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`).\n"+
+			"3. Run verification checks if applicable, then stage resolved files and run `git commit --no-edit`.\n"+
+			"4. Do NOT touch any file outside the conflict list.",
+		rm.WorktreePath, batch.BaseBranch, rm.BranchName, strings.Join(conflictFiles, "`, `"), batch.BaseBranch, it.ItemKey,
+	)
+
+	guard := domain.PodGuardrails{
+		AllowedPaths:     conflictFiles,
+		ProtectedPaths:   []string{".env*", "*.pem", "*.key", ".git/**"},
+		OnScopeViolation: domain.ScopeViolationRollbackAndFail,
+		TimeoutSec:       480,
+		MaxTurns:         8,
+		VerifyCommands:   batch.PostMergeVerify,
+	}
+	ticket := domain.PodTicket{
+		ID:         domain.NewID("pod"),
+		RoomID:     rm.ID,
+		RunID:      it.RunID,
+		StageID:    "batch_conflict_resolve",
+		RoleID:     "merge_resolver",
+		Mode:       domain.PodModeSingle,
+		Workspace:  domain.AgyWorkspaceInherit,
+		Model:      resolverModel,
+		Prompt:     prompt,
+		Guardrails: guard,
+		Status:     domain.AttemptRunning,
+	}
+	res, execErr := e.podRunner.Execute(ctx, agy.PodExecRequest{
+		RoomID:           rm.ID,
+		RunID:            it.RunID,
+		AttemptID:        domain.NewID("att"),
+		PodTicket:        ticket,
+		WorkDir:          rm.WorktreePath,
+		Prompt:           prompt,
+		Model:            resolverModel,
+		EnableStdinSteer: true,
+		BinaryPath:       e.cfg.AgyBinary,
+		BrainDir:         e.cfg.AgyBrainDir,
+		MCPURL:           e.mcpURL(),
+		Timeout:          8 * time.Minute,
+	})
+	if execErr != nil || res.ExitCode != 0 {
+		e.workspaceMgr.AbortWorktreeMerge(ctx, rm.WorktreePath)
+		return fmt.Errorf("resolver pod exited %d: %s", res.ExitCode, firstNonEmpty(res.ErrorMessage, fmt.Sprint(execErr)))
+	}
+	// Verify no unmerged files remain
+	if unmerged, _ := runGitCmd(ctx, rm.WorktreePath, "diff", "--name-only", "--diff-filter=U"); strings.TrimSpace(unmerged) != "" {
+		e.workspaceMgr.AbortWorktreeMerge(ctx, rm.WorktreePath)
+		return fmt.Errorf("unresolved conflict markers remain: %s", strings.TrimSpace(unmerged))
+	}
+	// Ensure merge commit was finalized
+	if stOut, _ := runGitCmd(ctx, rm.WorktreePath, "status", "--porcelain"); strings.TrimSpace(stOut) != "" {
+		_, _ = runGitCmd(ctx, rm.WorktreePath, "add", "-A")
+		if _, cerr := runGitCmd(ctx, rm.WorktreePath, "commit", "--no-edit"); cerr != nil {
+			e.workspaceMgr.AbortWorktreeMerge(ctx, rm.WorktreePath)
+			return fmt.Errorf("commit resolved merge: %w", cerr)
+		}
+	}
+	return nil
 }
