@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/ao-logo-on-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/ao-logo-on-light.svg" />
+  <img alt="Agy Orchestrator (ao)" src="./assets/ao-logo-on-dark.svg" width="96" />
+</picture>
+
 # Web UI Monitoring Workbench Guide
 
 `ao serve` embeds the React 19 + TypeScript + Tailwind v4 + `@xyflow/react` SPA (`web/embed.go`) styled in the **Linear Quiet Obsidian / Graphite** design system and serves it at **`http://127.0.0.1:3095`** (optionally proxied over HTTPS via `tailscale serve` on `:3096`, responsive across desktop, tablet, and `375px–430px` mobile viewports).
@@ -10,7 +16,7 @@ The Web UI operates strictly as a **Pure Read-Only Monitoring Workbench** (`web/
 
 The responsive shell adapts cleanly across desktop top tabs, slide-over mobile drawers, and a 4-tab mobile bottom navigation bar (`Rooms` | `Batches` | `Playbooks` | `Runtime`):
 
-- **Monitor Badge & Health Pill**: Shows the `Monitor` pill alongside the active System 1 backend (`Sys1:zero-key:agy_decision` or `turbo:*`) and loaded playbooks count.
+- **Monitor Badge & Health Pill**: Renders the adaptive **`ao` brand lockup (`AoLogo.tsx` + `/favicon.svg`)** and `Monitor` pill alongside the active System 1 backend (`Sys1:zero-key:agy_decision` or `turbo:*`) and loaded playbooks count.
 - **Navigation Tabs**: `Rooms` | `Batches` | `Playbooks`.
 - **Runtime Button**: Opens the read-only Host Runtime & Status modal (`SettingsModal`).
 - **Real-Time SSE Sync**: Subscribes to `/api/rooms/{id}/stream` across all **25 named SSE events** (`watch.tick`/`triggered`/`timed_out`, `hitl.auto_answered`/`overridden`, `batch.started`/`item_updated`/`wave_advanced`/`completed`, `attempt.delta`, etc.), streaming `attempt.delta` tokens live and refreshing state automatically.

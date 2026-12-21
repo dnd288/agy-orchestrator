@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/ao-logo-on-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/ao-logo-on-light.svg" />
+  <img alt="Agy Orchestrator (ao)" src="./docs/assets/ao-logo-on-dark.svg" width="132" />
+</picture>
+
 # Agy Orchestrator (`ao`)
 
 > **Go System 0-1-2 Control Plane supervising bounded Antigravity (`agy`) Execution Pods — zero API keys required.**

@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/ao-logo-on-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/ao-logo-on-light.svg" />
+  <img alt="Agy Orchestrator (ao)" src="./assets/ao-logo-on-dark.svg" width="96" />
+</picture>
+
 # Architecture Guide
 
 This document explains how **Agy Orchestrator (`ao`)** is organized internally, how the **Go System 0-1-2 Control Plane** supervises **Bounded Agy Execution Pods**, how dual observability and live steering work, and how state and telemetry persist in SQLite WAL.

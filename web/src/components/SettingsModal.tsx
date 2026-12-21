@@ -3,6 +3,7 @@ import { Check, Copy, X } from "lucide-react";
 import type { AgyModelInfo, AgyOrchestratorDefaults, SettingsPayload } from "../types";
 import { api } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
+import { AoLogo } from "./AoLogo";
 
 export const SettingsModal: React.FC<{
   open: boolean;
@@ -50,6 +51,7 @@ export const SettingsModal: React.FC<{
       <div className="w-full h-[100dvh] sm:h-auto sm:max-w-3xl sm:max-h-[88vh] rounded-none sm:rounded-xl border-0 sm:border sm:border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-modal)] flex flex-col overflow-hidden">
         <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
+            <AoLogo className="h-4 w-auto shrink-0" />
             <h2 className="text-[14.5px] font-semibold text-[var(--fg-strong)] truncate">
               Host Runtime &amp; Status
             </h2>

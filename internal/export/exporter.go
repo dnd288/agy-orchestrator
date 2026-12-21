@@ -74,6 +74,7 @@ func ExportHTML(title, md string) []byte {
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;padding:28px 18px}
 .wrap{max-width:960px;margin:0 auto;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:26px 30px}
 header{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:20px;font-size:12px;color:var(--muted)}
+.brand{display:inline-flex;align-items:center;gap:8px}
 h1,h2,h3,h4,h5,h6{color:var(--accent);letter-spacing:-0.01em;margin:1.25em 0 0.5em;line-height:1.3}
 h1{margin-top:0;font-size:21px}
 h2{font-size:16.5px;border-bottom:1px solid var(--border);padding-bottom:6px}
@@ -105,7 +106,7 @@ hr{border:0;border-top:1px solid var(--border);margin:20px 0}
 </head>
 <body>
 <div class="wrap">
-<header><span>AGY ORCHESTRATOR VIEW REPORT</span><span>Standalone Zero-CDN Artifact</span></header>
+<header><span class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 120" height="16" aria-hidden="true"><defs><mask id="ao-export-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="220" height="120"><rect width="220" height="120" fill="#fff"/><rect x="94.5" y="44.5" width="31" height="31" rx="8.5" fill="#000"/></mask></defs><g mask="url(#ao-export-cut)" fill="#eceef1" stroke="#eceef1"><rect x="24" y="24" width="72" height="72" rx="24" fill="none" stroke-width="16"/><rect x="88" y="16" width="16" height="88" rx="3" stroke="none"/><rect x="124" y="24" width="72" height="72" rx="24" fill="none" stroke-width="16"/></g><rect x="99.5" y="49.5" width="21" height="21" rx="3.5" fill="#828fff"/></svg><span>AGY ORCHESTRATOR VIEW REPORT</span></span><span>Standalone Zero-CDN Artifact</span></header>
 `)
 	buf.WriteString(bodyHTML)
 	buf.WriteString("</div>\n</body>\n</html>\n")

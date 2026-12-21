@@ -14,6 +14,7 @@ import {
 import type { HITLResolution, Playbook, Room, RoomDetail, WatchCursor } from "./types";
 import { api } from "./lib/api";
 import { statusDotClass, statusLabel } from "./lib/format";
+import { AoLogo } from "./components/AoLogo";
 import { ArtifactDiff } from "./components/ArtifactDiff";
 import { BatchWavesView } from "./components/BatchWavesView";
 import { DagStrip } from "./components/DagStrip";
@@ -229,10 +230,8 @@ export const App: React.FC = () => {
             </button>
           ) : null}
 
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-6 h-6 rounded-md bg-[var(--accent-subtle)] border border-[var(--accent-border)] flex items-center justify-center font-mono text-[11px] font-semibold text-[var(--accent-bright)] shrink-0">
-              ao
-            </span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AoLogo className="h-[22px] w-auto shrink-0" />
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-[13px] font-semibold tracking-tight text-[var(--fg-strong)] block truncate">
                 agy-orchestrator
@@ -491,6 +490,7 @@ export const App: React.FC = () => {
             ) : (
               <div className="flex-1 flex items-center justify-center p-6">
                 <div className="max-w-md wm-gov-card p-6 text-center space-y-2">
+                  <AoLogo className="h-8 w-auto mx-auto mb-2.5 opacity-95" />
                   <div className="text-[14px] font-semibold text-[var(--fg-strong)]">Monitoring Mode</div>
                   <p className="text-[12.5px] text-[var(--fg-secondary)] leading-relaxed">
                     Launch or steer runs from <code className="font-mono text-[var(--fg-primary)]">agy</code> CLI or{" "}
