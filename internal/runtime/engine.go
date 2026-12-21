@@ -121,6 +121,20 @@ func (e *Engine) GetPlaybook(id string) (playbook.Playbook, bool) {
 	return pb, ok
 }
 
+// GetPlaybookForRepo resolves a playbook repo-first (<repo>/.ao/playbooks/*.yaml and legacy <repo>/.ao/playbook.yaml)
+// before falling back to the global/embedded catalog. This guarantees project playbooks work directly from the repo
+// without copying them into ~/.ao/playbooks/ and avoids cross-repo ID collisions.
+func (e *Engine) GetPlaybookForRepo(id, repoPath string) (playbook.Playbook, bool) {
+	if strings.TrimSpace(repoPath) != "" {
+		if projMap, err := playbook.LoadProjectPlaybooks(repoPath); err == nil {
+			if pb, ok := projMap[id]; ok {
+				return pb, true
+			}
+		}
+	}
+	return e.GetPlaybook(id)
+}
+
 func (e *Engine) SnapshotPlaybooks() []playbook.Playbook {
 	e.pbMu.RLock()
 	defer e.pbMu.RUnlock()
@@ -320,9 +334,9 @@ func (e *Engine) StartRun(ctx context.Context, roomID, triggerKind, prompt strin
 	if err != nil {
 		return domain.Run{}, fmt.Errorf("get room: %w", err)
 	}
-	pb, ok := e.GetPlaybook(rm.PlaybookID)
+	pb, ok := e.GetPlaybookForRepo(rm.PlaybookID, rm.RepoPath)
 	if !ok {
-		return domain.Run{}, fmt.Errorf("playbook %q not loaded", rm.PlaybookID)
+		return domain.Run{}, fmt.Errorf("playbook %q not loaded (checked %s/.ao/playbooks and global catalog)", rm.PlaybookID, rm.RepoPath)
 	}
 	if triggerKind == "" {
 		triggerKind = domain.TriggerInitialDAG
@@ -366,7 +380,7 @@ func (e *Engine) ResumeRun(ctx context.Context, roomID, runID, note string) (dom
 	if err != nil {
 		return domain.Run{}, err
 	}
-	pb, ok := e.GetPlaybook(rm.PlaybookID)
+	pb, ok := e.GetPlaybookForRepo(rm.PlaybookID, rm.RepoPath)
 	if !ok {
 		return domain.Run{}, fmt.Errorf("playbook %q not loaded", rm.PlaybookID)
 	}

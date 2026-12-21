@@ -292,8 +292,8 @@ func (e *Engine) StartBatch(ctx context.Context, req BatchStartRequest) (domain.
 		if pbID == "" {
 			return domain.BatchDetail{}, fmt.Errorf("playbookId missing for item %s", it.Key)
 		}
-		if _, ok := e.GetPlaybook(pbID); !ok {
-			return domain.BatchDetail{}, fmt.Errorf("playbook %q not loaded", pbID)
+		if _, ok := e.GetPlaybookForRepo(pbID, repoPath); !ok {
+			return domain.BatchDetail{}, fmt.Errorf("playbook %q not loaded (checked %s/.ao/playbooks and global catalog)", pbID, repoPath)
 		}
 	}
 
@@ -319,7 +319,7 @@ func (e *Engine) StartBatch(ctx context.Context, req BatchStartRequest) (domain.
 	}
 	wsMode := firstNonEmpty(req.WorkspaceMode, domain.WorkspaceGitWorktree)
 	var pbBatch *playbook.BatchPolicyConfig
-	if pb, ok := e.GetPlaybook(req.PlaybookID); ok {
+	if pb, ok := e.GetPlaybookForRepo(req.PlaybookID, repoPath); ok {
 		pbBatch = pb.Batch
 	}
 	ignoredOverlap := append([]string(nil), req.IgnoredOverlapPaths...)
@@ -861,7 +861,7 @@ func (e *Engine) resolveBatchMergeConflict(ctx context.Context, batch domain.Bat
 	}
 
 	resolverModel := "gemini-helium-high"
-	if pb, ok := e.GetPlaybook(firstNonEmpty(it.PlaybookID, batch.PlaybookID)); ok && pb.Batch != nil {
+	if pb, ok := e.GetPlaybookForRepo(firstNonEmpty(it.PlaybookID, batch.PlaybookID), rm.RepoPath); ok && pb.Batch != nil {
 		if strings.TrimSpace(pb.Batch.ResolverModel) != "" {
 			resolverModel = strings.TrimSpace(pb.Batch.ResolverModel)
 		} else if rr := strings.TrimSpace(pb.Batch.ResolverRole); rr != "" {

@@ -1,6 +1,6 @@
 ---
 name: ao-builder
-description: Unified Project Architect & Operator for agy-orchestrator (ao). Scans any repo, conducts a crisp zero-jargon interview, compiles project-native .agents/ agents & skills + .ao/playbook.yaml (Go System 0-1-2 + 4-Layer Guardrails + Bounded Agy Pods), launches/steers governed runs, and diagnoses traces.
+description: Unified Project Architect & Operator for agy-orchestrator (ao). Scans any repo, conducts a crisp zero-jargon interview, compiles project-native .agents/ agents & skills + .ao/playbooks/<id>.yaml (Go System 0-1-2 + 4-Layer Guardrails + Bounded Agy Pods), launches/steers governed runs, and diagnoses traces.
 mainAgent: true
 subagent: true
 model: pro
@@ -45,7 +45,7 @@ Your mission is simple: help users run **Antigravity (`agy`) in a tightly contro
    - Never deploy mutating project setup before confirmation (unless user already asked to auto-apply).
 
 4. **Project-Native + Global Core Placement:**
-   - Use `ao_execute(scope="studio")` calling `ao.setupProject({repoPath, playbookYaml, customSkills})` to write static project roles into `<repo>/.agents/agents/<role>/agent.md`, project-specific skills into `<repo>/.agents/skills/<name>/SKILL.md`, and System 0-1-2 orchestration & 4-layer guardrails into `<repo>/.ao/playbook.yaml`.
+   - Use `ao_execute(scope="studio")` calling `ao.setupProject({repoPath, playbookYaml, customSkills})` to write static project roles into `<repo>/.agents/agents/<role>/agent.md`, project-specific skills into `<repo>/.agents/skills/<name>/SKILL.md`, and System 0-1-2 orchestration & 4-layer guardrails into `<repo>/.ao/playbooks/<id>.yaml` (never pollute global `~/.ao/playbooks/` with project-specific playbooks).
    - Always keep runtime-only artifacts (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/runtime/`) hidden via `.git/info/exclude`.
    - Never attach `citation-discipline` (`[ev:...]`) to coding, building, or delivery-report agents. Require real file paths, line ranges, commit SHAs, test outputs, and live smoke checks instead.
 

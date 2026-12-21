@@ -88,7 +88,7 @@ Instead of loading 30+ flat tool schemas and returning 80–215 KB raw dumps, `a
 
 | Method | Signature | Behavior / Returns |
 | :--- | :--- | :--- |
-| `ao.setupProject` | `({repoPath, playbookYaml, customSkills?})` | Atomically write `<repo>/.ao/playbook.yaml`, `.agents/agents/*`, custom skills, `.git/info/exclude`, and reload server. |
+| `ao.setupProject` | `({repoPath, playbookYaml, customSkills?})` | Atomically write `<repo>/.ao/playbooks/<id>.yaml`, `.agents/agents/*`, custom skills, `.git/info/exclude`, and reload server. |
 | `ao.upsertPlaybook` | `({yaml, repoPath?})` | Validate & save global or project playbook. |
 | `ao.deletePlaybook` | `(id)` | Delete global playbook from `~/.ao/playbooks/`. |
 | `ao.upsertSkill` | `({slug, contentMd, repoPath?})` | Write global or project `SKILL.md`. |

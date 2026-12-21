@@ -10,7 +10,7 @@
 
 1. **Embedded Core Kit** (`internal/catalog/kit/playbooks/`): `controlled-feature-factory`, `swarm-studio-audited`, `deep-boost-orchestrator`
 2. **Global Playbooks** (`~/.ao/playbooks/*.yaml`): custom user playbooks and imported recipes
-3. **Project-Native Overlay** (`<repo>/.ao/playbook.yaml`): project-owned System 0-1-2 orchestration & guardrails
+3. **Project-Native Overlay** (`<repo>/.ao/playbooks/*.yaml` + legacy `<repo>/.ao/playbook.yaml`): project-owned System 0-1-2 orchestration & guardrails (resolved repo-first at runtime by `Engine.GetPlaybookForRepo`; never copy project-specific playbooks into global `~/.ao/playbooks/`)
 
 When resolving roles (`ResolveRole`):
 - If a role sets `archetype`, it inherits missing `model`, `orchestrator`, `read_only`, `skills`, and `Soul` from `~/.ao/archetypes/<archetype>/agent.md`.

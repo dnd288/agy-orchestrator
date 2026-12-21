@@ -112,6 +112,28 @@ stages:
 	if pb.Source != "project" || !strings.Contains(pb.Roles["custom_dev"].Soul, "Build strictly inside internal/") {
 		t.Fatalf("expected project-native agent.md Soul overlay, got: %+v", pb.Roles["custom_dev"])
 	}
+
+	// Canonical multi-playbook directory <repo>/.ao/playbooks/*.yaml loads alongside and overrides legacy .ao/playbook.yaml
+	pbDir := filepath.Join(aoDir, "playbooks")
+	if err := os.MkdirAll(pbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secondYAML := strings.ReplaceAll(pbYAML, "id: demo-proj", "id: demo-second")
+	if err := os.WriteFile(filepath.Join(pbDir, "demo-second.yaml"), []byte(secondYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	overrideYAML := strings.ReplaceAll(pbYAML, "name: Demo Project", "name: Demo Project Override")
+	if err := os.WriteFile(filepath.Join(pbDir, "demo-proj.yaml"), []byte(overrideYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	byID2, _, err := LoadCatalog("", tmp)
+	if err != nil {
+		t.Fatalf("LoadCatalog multi-playbook: %v", err)
+	}
+	if byID2["demo-proj"].Name != "Demo Project Override" || byID2["demo-second"].Source != "project" {
+		t.Fatalf("expected multi-playbook override and second playbook loaded, got %+v / %+v", byID2["demo-proj"], byID2["demo-second"])
+	}
 }
 
 func TestImportWorkmeshPlaybookInlineFixture(t *testing.T) {

@@ -3,7 +3,6 @@ package server
 import (
 	"net/http"
 	"os"
-	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 
@@ -102,16 +101,12 @@ func (s *Server) handleImportWorkmesh(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		cfg := s.cfg
 		s.mu.RUnlock()
-		if body.RepoPath != "" {
-			savedPath = filepath.Join(body.RepoPath, ".ao", "playbook.yaml")
-		} else {
-			savedPath = filepath.Join(cfg.PlaybooksDir, pb.ID+".yaml")
-		}
+		savedPath = playbook.PlaybookPathForSave(cfg.PlaybooksDir, body.RepoPath, pb.ID)
 		if err := playbook.SaveFile(savedPath, pb); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		_ = s.ReloadRuntime()
+		_ = s.ReloadRuntime(body.RepoPath)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"playbook":  pb,

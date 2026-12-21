@@ -257,3 +257,85 @@ func waitRunTerminal(t *testing.T, st *store.Store, runID, wantStatus string) {
 	}
 	t.Fatalf("timed out waiting for run %s", runID)
 }
+
+func TestRepoNativePlaybookRunsWithoutGlobalCopy(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initRuntimeRepo(t)
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-agy-repo-pb")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"--input-format"* ]]; then
+  IFS= read -r _ || true
+fi
+echo '{"event":"result","result":{"conversation_id":"c-repo","status":"SUCCESS","response":"repo-native ok","usage":{"input_tokens":50,"output_tokens":10}}}'
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write playbook ONLY inside <repo>/.ao/playbooks/repo-only-pb.yaml (NOT in global catalog / Engine.playbooks!)
+	pbDir := filepath.Join(repoDir, ".ao", "playbooks")
+	if err := os.MkdirAll(pbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pbYAML := `api_version: ao/v1
+id: repo-only-pb
+name: Repo Only Playbook
+workspace_mode: project_dir
+orchestrator:
+  enabled: false
+roles:
+  worker:
+    label: Worker
+    mention: "@worker"
+    model: gemini-helium-high
+stages:
+  - id: run_it
+    kind: pod
+    role: worker
+    prompt: Run repo-native check
+    pod:
+      mode: single
+      guardrails:
+        timeout_sec: 60
+`
+	if err := os.WriteFile(filepath.Join(pbDir, "repo-only-pb.yaml"), []byte(pbYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Intentionally pass empty Playbooks map to Engine!
+	eng := NewEngine(EngineOpts{
+		Store:     st,
+		Config:    &config.Config{DataDir: tmp, AgyBinary: mockBin},
+		Playbooks: map[string]playbook.Playbook{},
+		Tracer:    telemetry.NewTracer(telemetry.TracerOpts{Store: st}),
+	})
+
+	rm := domain.Room{PlaybookID: "repo-only-pb", Title: "repo-native-room", Status: domain.RoomIntake, WorkspaceMode: domain.WorkspaceProjectDir, RepoPath: repoDir}
+	if err := st.CreateRoom(ctx, &rm); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.StartRun(ctx, rm.ID, domain.TriggerInitialDAG, "go")
+	if err != nil {
+		t.Fatalf("StartRun should resolve repo-native playbook without global copy: %v", err)
+	}
+	waitRunTerminal(t, st, run.ID, domain.RunCompleted)
+
+	// StartBatch dry-run must also resolve repo-only-pb directly from repoDir/.ao/playbooks/
+	detail, err := eng.StartBatch(ctx, BatchStartRequest{
+		PlaybookID: "repo-only-pb",
+		RepoPath:   repoDir,
+		DryRun:     true,
+		Items:      []BatchItemSpec{{Key: "K1", Title: "Item 1"}},
+	})
+	if err != nil || detail.Batch.TotalItems != 1 {
+		t.Fatalf("StartBatch dry-run should resolve repo-native playbook directly: detail=%+v err=%v", detail, err)
+	}
+}

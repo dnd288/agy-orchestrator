@@ -143,7 +143,51 @@ func ResolveRole(roleID string, r Role, archetypes map[string]ArchetypeSpec, rep
 	return resolved
 }
 
-// LoadCatalog merges embedded starter playbooks, global playbooksDir, and optional project-native <repo>/.ao/playbook.yaml.
+// LoadProjectPlaybooks discovers all project-native playbooks in <repo>/.ao/playbook.yaml (legacy single-file)
+// and <repo>/.ao/playbooks/*.yaml|*.yml (canonical multi-playbook directory). Files in .ao/playbooks/ override
+// .ao/playbook.yaml when both declare the same id.
+func LoadProjectPlaybooks(repoPath string) (map[string]Playbook, error) {
+	repo := strings.TrimSpace(repoPath)
+	out := map[string]Playbook{}
+	if repo == "" {
+		return out, nil
+	}
+	archs, _ := LoadArchetypes()
+	loadOne := func(p string) {
+		pb, err := LoadFile(p)
+		if err != nil {
+			return
+		}
+		pb.Source = "project"
+		pb.ProjectPath = repo
+		for rID, role := range pb.Roles {
+			pb.Roles[rID] = ResolveRole(rID, role, archs, repo)
+		}
+		out[pb.ID] = pb
+	}
+
+	// 1. Backward-compatible single-file overlay: <repo>/.ao/playbook.yaml
+	loadOne(filepath.Join(repo, ".ao", "playbook.yaml"))
+
+	// 2. Canonical multi-playbook directory: <repo>/.ao/playbooks/*.yaml|*.yml
+	pbDir := filepath.Join(repo, ".ao", "playbooks")
+	if entries, err := os.ReadDir(pbDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if ext != ".yaml" && ext != ".yml" {
+				continue
+			}
+			loadOne(filepath.Join(pbDir, e.Name()))
+		}
+	}
+	return out, nil
+}
+
+// LoadCatalog merges embedded starter playbooks, global playbooksDir, and optional project-native
+// <repo>/.ao/playbooks/*.yaml (+ legacy <repo>/.ao/playbook.yaml) overlays.
 func LoadCatalog(globalDir string, projectDirs ...string) (map[string]Playbook, []Playbook, error) {
 	byID := map[string]Playbook{}
 
@@ -161,7 +205,7 @@ func LoadCatalog(globalDir string, projectDirs ...string) (map[string]Playbook, 
 		byID[pb.ID] = pb
 	}
 
-	// 2. Global user directory overrides/additions
+	// 2. Global user directory overrides/additions (reusable cross-repo templates)
 	if strings.TrimSpace(globalDir) != "" {
 		if entries, err := os.ReadDir(globalDir); err == nil {
 			for _, e := range entries {
@@ -183,16 +227,14 @@ func LoadCatalog(globalDir string, projectDirs ...string) (map[string]Playbook, 
 		}
 	}
 
-	// 3. Project-native <repo>/.ao/playbook.yaml overlays
+	// 3. Project-native <repo>/.ao/playbook.yaml & <repo>/.ao/playbooks/*.yaml overlays
 	for _, repo := range projectDirs {
 		if strings.TrimSpace(repo) == "" {
 			continue
 		}
-		p := filepath.Join(repo, ".ao", "playbook.yaml")
-		if pb, lerr := LoadFile(p); lerr == nil {
-			pb.Source = "project"
-			pb.ProjectPath = repo
-			byID[pb.ID] = pb
+		projMap, _ := LoadProjectPlaybooks(repo)
+		for id, pb := range projMap {
+			byID[id] = pb
 		}
 	}
 
@@ -201,11 +243,11 @@ func LoadCatalog(globalDir string, projectDirs ...string) (map[string]Playbook, 
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	archs, _ := LoadArchetypes()
 	list := make([]Playbook, 0, len(keys))
 	for _, k := range keys {
 		pb := byID[k]
-		if len(pb.Roles) > 0 {
-			archs, _ := LoadArchetypes()
+		if len(pb.Roles) > 0 && pb.Source != "project" {
 			for rID, role := range pb.Roles {
 				pb.Roles[rID] = ResolveRole(rID, role, archs, pb.ProjectPath)
 			}
@@ -216,12 +258,14 @@ func LoadCatalog(globalDir string, projectDirs ...string) (map[string]Playbook, 
 	return byID, list, nil
 }
 
-// ForEachProjectPlaybookPath resolves the YAML path when saving a global or project playbook.
+// PlaybookPathForSave resolves the YAML path when saving a global or project playbook.
+// Project-native playbooks live inside <repo>/.ao/playbooks/<id>.yaml (never polluting global ~/.ao/playbooks/).
 func PlaybookPathForSave(globalDir, repoPath, playbookID string) string {
+	id := strings.TrimSpace(playbookID)
 	if strings.TrimSpace(repoPath) != "" {
-		return filepath.Join(repoPath, ".ao", "playbook.yaml")
+		return filepath.Join(repoPath, ".ao", "playbooks", id+".yaml")
 	}
-	return filepath.Join(globalDir, strings.TrimSpace(playbookID)+".yaml")
+	return filepath.Join(globalDir, id+".yaml")
 }
 
 // GuardrailsForStage merges playbook defaults + stage pod guardrails + role read-only lock.

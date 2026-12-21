@@ -198,8 +198,8 @@ stages:
 	if isErr || !strings.Contains(txt, `"valid": true`) || !*reloaded {
 		t.Fatalf("studio setupProject failed (isErr=%v, reloaded=%v): %s", isErr, *reloaded, txt)
 	}
-	if _, err := os.Stat(filepath.Join(repo, ".ao", "playbook.yaml")); err != nil {
-		t.Fatal("missing .ao/playbook.yaml")
+	if _, err := os.Stat(filepath.Join(repo, ".ao", "playbooks", "repo-custom.yaml")); err != nil {
+		t.Fatal("missing .ao/playbooks/repo-custom.yaml")
 	}
 
 	// 2. read scope: bare expression + slim payload verification (no soul/SKILL body leak)

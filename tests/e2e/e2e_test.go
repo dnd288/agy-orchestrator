@@ -400,7 +400,7 @@ stages:
 	_ = resp.Body.Close()
 
 	for _, rel := range []string{
-		".ao/playbook.yaml",
+		".ao/playbooks/e2e-repo-pb.yaml",
 		".agents/agents/builder/agent.md",
 		".agents/skills/e2e-skill/SKILL.md",
 		".git/info/exclude",

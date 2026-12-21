@@ -173,11 +173,17 @@ func inspectProjectRepo(repo string) map[string]any {
 			break
 		}
 	}
-	_, hasPlaybook := os.Stat(filepath.Join(repo, ".ao", "playbook.yaml"))
+	projPlaybooks, _ := playbook.LoadProjectPlaybooks(repo)
+	var projPlaybookIDs []string
+	for id := range projPlaybooks {
+		projPlaybookIDs = append(projPlaybookIDs, id)
+	}
+	sort.Strings(projPlaybookIDs)
 	_, hasGit := os.Stat(filepath.Join(repo, ".git"))
 
 	out["isGitRepo"] = hasGit == nil
-	out["hasAoPlaybook"] = hasPlaybook == nil
+	out["hasAoPlaybook"] = len(projPlaybookIDs) > 0
+	out["projectPlaybooks"] = projPlaybookIDs
 	out["topDirs"] = topDirs
 	out["detectedStacks"] = detectedStacks
 	out["suggestedVerify"] = suggestedVerify
@@ -1308,7 +1314,7 @@ func (s *Server) sdkSetupProject(cfg *config.Config, args []any) (any, error) {
 	}
 	archs, _ := playbook.LoadArchetypes()
 
-	pbPath := filepath.Join(repo, ".ao", "playbook.yaml")
+	pbPath := playbook.PlaybookPathForSave(cfg.PlaybooksDir, repo, pb.ID)
 	if err := playbook.SaveFile(pbPath, pb); err != nil {
 		return nil, fmt.Errorf("write %s: %w", pbPath, err)
 	}
@@ -1383,22 +1389,24 @@ func (s *Server) sdkUpsertPlaybook(cfg *config.Config, args []any) (any, error) 
 }
 
 func (s *Server) sdkDeletePlaybook(cfg *config.Config, args []any) (any, error) {
-	var id string
+	var id, repo string
 	if len(args) > 0 {
 		if str, ok := args[0].(string); ok {
 			id = strings.TrimSpace(str)
 		} else {
-			id = mapStr(asMap(args[0]), "id")
+			m := asMap(args[0])
+			id = mapStr(m, "id")
+			repo = mapStr(m, "repoPath", "repo_path")
 		}
 	}
 	if id == "" {
 		return nil, fmt.Errorf("playbook id is required")
 	}
-	target := filepath.Join(cfg.PlaybooksDir, id+".yaml")
+	target := playbook.PlaybookPathForSave(cfg.PlaybooksDir, repo, id)
 	if err := os.Remove(target); err != nil {
 		return nil, fmt.Errorf("delete playbook %s: %w", target, err)
 	}
-	return map[string]any{"deleted": id, "reloaded": s.triggerReload()}, nil
+	return map[string]any{"deleted": id, "path": target, "reloaded": s.triggerReload()}, nil
 }
 
 func (s *Server) sdkUpsertSkill(cfg *config.Config, args []any) (any, error) {
@@ -1473,7 +1481,7 @@ func (s *Server) sdkImportWorkmesh(cfg *config.Config, args []any) (any, error) 
 	}
 	var savedPath string
 	if repo := mapStr(m, "repoPath", "repo_path"); repo != "" {
-		savedPath = filepath.Join(repo, ".ao", "playbook.yaml")
+		savedPath = playbook.PlaybookPathForSave(cfg.PlaybooksDir, repo, pb.ID)
 		if err := playbook.SaveFile(savedPath, pb); err != nil {
 			return nil, fmt.Errorf("save imported playbook: %w", err)
 		}
