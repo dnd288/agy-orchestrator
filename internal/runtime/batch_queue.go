@@ -32,6 +32,10 @@ type tuningQueueItem struct {
 	Batch              string            `json:"batch,omitempty"`
 	ChangeID           string            `json:"change_id,omitempty"`
 	Title              string            `json:"title"`
+	SourceType         string            `json:"source_type,omitempty"`
+	SourceURL          string            `json:"source_url,omitempty"`
+	Description        string            `json:"description,omitempty"`
+	Goal               string            `json:"goal,omitempty"`
 	SourcePoints       []any             `json:"source_points,omitempty"`
 	Status             string            `json:"status,omitempty"`
 	DependsOn          []string          `json:"depends_on,omitempty"`
@@ -105,13 +109,28 @@ func buildQueueItemPrompt(it tuningQueueItem, key, issueStr string) string {
 	if it.Batch != "" {
 		fmt.Fprintf(&b, "**Batch:** `%s`\n", it.Batch)
 	}
+	if it.SourceType != "" || it.SourceURL != "" || it.GitHubIssueURL != "" {
+		srcURL := firstNonEmpty(it.SourceURL, it.GitHubIssueURL)
+		if it.SourceType != "" && srcURL != "" {
+			fmt.Fprintf(&b, "**Nguồn (%s):** %s\n", it.SourceType, srcURL)
+		} else if it.SourceType != "" {
+			fmt.Fprintf(&b, "**Nguồn:** `%s`\n", it.SourceType)
+		} else if srcURL != "" {
+			fmt.Fprintf(&b, "**Nguồn:** %s\n", srcURL)
+		}
+	}
 	if len(it.Domains) > 0 {
 		fmt.Fprintf(&b, "**Domains OpenSpec:** `%s`\n", strings.Join(it.Domains, "`, `"))
+	}
+	if it.Description != "" {
+		fmt.Fprintf(&b, "\n### Mô tả\n%s\n", it.Description)
 	}
 	if it.BeforeSummary != "" {
 		fmt.Fprintf(&b, "\n### Hiện trạng\n%s\n", it.BeforeSummary)
 	}
-	if it.AfterGoal != "" {
+	if it.Goal != "" {
+		fmt.Fprintf(&b, "\n### Mục tiêu\n%s\n", it.Goal)
+	} else if it.AfterGoal != "" {
 		fmt.Fprintf(&b, "\n### Mục tiêu\n%s\n", it.AfterGoal)
 	}
 	if len(it.AcceptanceCriteria) > 0 {
@@ -123,9 +142,14 @@ func buildQueueItemPrompt(it tuningQueueItem, key, issueStr string) string {
 	if len(it.ExpectedPaths) > 0 {
 		fmt.Fprintf(&b, "\n### Phạm vi file dự kiến\n- `%s`\n", strings.Join(it.ExpectedPaths, "`, `"))
 	}
-	fmt.Fprintf(&b, "\n### Cờ kiểm chứng\n- `needs_balancesim`: `%v`\n- `needs_playwright_e2e`: `%v`\n", it.NeedsBalanceSim, it.NeedsPlaywrightE2E)
-	if issueStr != "" {
-		fmt.Fprintf(&b, "- Nhớ gắn `(#%s)` trong mọi Conventional Commit.\n", issueStr)
+	if it.NeedsBalanceSim || it.NeedsPlaywrightE2E || issueStr != "" {
+		b.WriteString("\n### Cờ kiểm chứng\n")
+		if it.NeedsBalanceSim || it.NeedsPlaywrightE2E {
+			fmt.Fprintf(&b, "- `needs_balancesim`: `%v`\n- `needs_playwright_e2e`: `%v`\n", it.NeedsBalanceSim, it.NeedsPlaywrightE2E)
+		}
+		if issueStr != "" {
+			fmt.Fprintf(&b, "- Nhớ gắn `(#%s)` trong mọi Conventional Commit.\n", issueStr)
+		}
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -178,6 +202,12 @@ func LoadBatchItemsFromQueueFile(queuePath string, opts QueueLoadOptions) ([]Bat
 		}
 
 		issueStr := formatIssueNumber(it.GitHubIssue)
+		srcType := strings.TrimSpace(it.SourceType)
+		if srcType == "" && issueStr != "" {
+			srcType = "github"
+		}
+		srcURL := firstNonEmpty(strings.TrimSpace(it.SourceURL), strings.TrimSpace(it.GitHubIssueURL))
+
 		vars := map[string]string{
 			"batch_managed_queue": "true",
 			"item_key":            key,
@@ -188,6 +218,12 @@ func LoadBatchItemsFromQueueFile(queuePath string, opts QueueLoadOptions) ([]Bat
 		if issueStr != "" {
 			vars["github_issue"] = issueStr
 		}
+		if srcType != "" {
+			vars["source_type"] = srcType
+		}
+		if srcURL != "" {
+			vars["source_url"] = srcURL
+		}
 		if it.ChangeID != "" {
 			vars["change_id"] = it.ChangeID
 		}
@@ -196,6 +232,8 @@ func LoadBatchItemsFromQueueFile(queuePath string, opts QueueLoadOptions) ([]Bat
 		specs = append(specs, BatchItemSpec{
 			Key:           key,
 			Title:         buildQueueItemTitle(it, key, issueStr),
+			SourceType:    srcType,
+			SourceURL:     srcURL,
 			PlaybookID:    pbID,
 			DependsOn:     it.DependsOn,
 			ExpectedPaths: it.ExpectedPaths,
@@ -257,7 +295,7 @@ func SyncQueueFileItemDone(ctx context.Context, repoPath, queuePath, itemKey, me
 
 		// Preserve known field ordering if item matches tuningQueueItem schema without unknown keys; else fallback to map.
 		var structItem tuningQueueItem
-		if uerr := json.Unmarshal(rawItem, &structItem); uerr == nil && len(m) <= 19 {
+		if uerr := json.Unmarshal(rawItem, &structItem); uerr == nil && len(m) <= 23 {
 			structItem.Status = "done"
 			if strings.TrimSpace(mergeSHA) != "" {
 				structItem.CompletedCommit = mergeSHA
@@ -299,6 +337,14 @@ func SyncQueueFileItemDone(ctx context.Context, repoPath, queuePath, itemKey, me
 		return fmt.Errorf("write queue %s: %w", targetPath, err)
 	}
 
+	// Skip git commit cleanly for non-git repos (e.g. PRD-only project_dir workspaces).
+	if strings.TrimSpace(repoPath) == "" {
+		return nil
+	}
+	if _, err := runGitCmd(ctx, repoPath, "rev-parse", "--git-dir"); err != nil {
+		return nil
+	}
+
 	// Commit queue sync cleanly inside repoPath if tracked
 	relPath := targetPath
 	if absRepo, rerr := filepath.Abs(repoPath); rerr == nil {
@@ -316,7 +362,11 @@ func SyncQueueFileItemDone(ctx context.Context, repoPath, queuePath, itemKey, me
 	if _, err := runGitCmd(ctx, repoPath, "diff", "--cached", "--quiet", "--", relPath); err == nil {
 		return nil // no diff to commit
 	}
-	if _, err := runGitCmd(ctx, repoPath, "commit", "-m", fmt.Sprintf("chore(openspec): mark %s done in tuning-queue", itemKey), "--", relPath); err != nil {
+	commitMsg := fmt.Sprintf("chore(ao): mark %s done in %s", itemKey, filepath.Base(relPath))
+	if filepath.Base(relPath) == "tuning-queue.json" {
+		commitMsg = fmt.Sprintf("chore(openspec): mark %s done in tuning-queue", itemKey)
+	}
+	if _, err := runGitCmd(ctx, repoPath, "commit", "-m", commitMsg, "--", relPath); err != nil {
 		return fmt.Errorf("commit queue sync for %s: %w", itemKey, err)
 	}
 	return nil

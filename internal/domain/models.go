@@ -158,6 +158,7 @@ const (
 	SpanKindHumanSteer        = "human_steer"
 	SpanKindSoftSteer         = "soft_steer"
 	SpanKindModelFallback     = "model_fallback"
+	SpanKindHook              = "system0_hook"
 
 	SubagentPolicyHard = "hard"
 	SubagentPolicyWarn = "warn"
@@ -297,8 +298,28 @@ type PodGuardrails struct {
 	SubagentPolicy   string   `yaml:"subagent_policy,omitempty" json:"subagentPolicy,omitempty"` // hard (default) | warn
 	MaxTokens        int64    `yaml:"max_tokens,omitempty" json:"maxTokens,omitempty"`
 	MaxCostUSD       float64  `yaml:"max_cost_usd,omitempty" json:"maxCostUsd,omitempty"`
-	VerifyCommands   []string `yaml:"verify_commands,omitempty" json:"verifyCommands,omitempty"`
-	RequireCleanGit  bool     `yaml:"require_clean_git,omitempty" json:"requireCleanGit,omitempty"`
+	VerifyCommands     []string `yaml:"verify_commands,omitempty" json:"verifyCommands,omitempty"`
+	FastVerifyCommands []string `yaml:"fast_verify_commands,omitempty" json:"fastVerifyCommands,omitempty"`
+	MaxStopRetries     int      `yaml:"max_stop_retries,omitempty" json:"maxStopRetries,omitempty"`
+	RequireCleanGit    bool     `yaml:"require_clean_git,omitempty" json:"requireCleanGit,omitempty"`
+}
+
+type HookEventSummary struct {
+	Timestamp  string `json:"timestamp"`
+	Event      string `json:"event"`
+	Action     string `json:"action"` // deny | allow | format | lint_warn | continue
+	ToolName   string `json:"toolName,omitempty"`
+	Target     string `json:"target,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+type HookSummary struct {
+	PreToolDenies    int                `json:"preToolDenies"`
+	PostToolFormats  int                `json:"postToolFormats"`
+	PostToolWarnings int                `json:"postToolWarnings"`
+	StopRetries      int                `json:"stopRetries"`
+	Events           []HookEventSummary `json:"events,omitempty"`
 }
 
 // RoleOrchestratorConfig configures Antigravity's dual-model Orchestrator (Planner + Executor).
@@ -366,6 +387,7 @@ type GuardrailReport struct {
 	BudgetReason     string                `json:"budgetReason,omitempty"`
 	VerifyPassed     bool                  `json:"verifyPassed"`
 	VerifyOutputs    []VerifyCommandResult `json:"verifyOutputs,omitempty"`
+	HookSummary      *HookSummary          `json:"hookSummary,omitempty"`
 	Summary          string                `json:"summary"`
 	CreatedAt        string                `json:"createdAt"`
 }
@@ -800,6 +822,7 @@ const (
 
 	BatchItemPending       = "PENDING"
 	BatchItemRunning       = "RUNNING"
+	BatchItemWaitingHITL   = "WAITING_HITL"
 	BatchItemMerging       = "MERGING"
 	BatchItemSucceeded     = "SUCCEEDED"
 	BatchItemMergeConflict = "MERGE_CONFLICT"
@@ -846,6 +869,8 @@ type BatchItem struct {
 	BatchID       string            `json:"batchId"`
 	ItemKey       string            `json:"itemKey"`
 	Title         string            `json:"title"`
+	SourceType    string            `json:"sourceType,omitempty"`
+	SourceURL     string            `json:"sourceUrl,omitempty"`
 	PlaybookID    string            `json:"playbookId,omitempty"`
 	WaveIndex     int               `json:"waveIndex"`
 	BatchOrder    int               `json:"batchOrder"`

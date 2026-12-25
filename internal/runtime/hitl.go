@@ -91,6 +91,7 @@ type HITLCoordinator struct {
 	onAutoResume func(ctx context.Context, cp domain.HITLCheckpoint)
 	onSteer      func(ctx context.Context, roomID, note string) (bool, error)
 	onPauseRun   func(ctx context.Context, roomID, runID, checkpointID string)
+	onNotifyRun  func()
 }
 
 func NewHITLCoordinator(st *store.Store, emit func(domain.SSEEvent)) *HITLCoordinator {
@@ -130,6 +131,12 @@ func (h *HITLCoordinator) SetOverrideHooks(
 	h.mu.Lock()
 	h.onSteer = steerFn
 	h.onPauseRun = pauseFn
+	h.mu.Unlock()
+}
+
+func (h *HITLCoordinator) SetRunNotifyHook(fn func()) {
+	h.mu.Lock()
+	h.onNotifyRun = fn
 	h.mu.Unlock()
 }
 
@@ -620,6 +627,12 @@ func (h *HITLCoordinator) waitLoop(ctx context.Context, cp domain.HITLCheckpoint
 				cur.PausedAtHitlID = cp.ID
 				cur.PausedConvID = cp.AgyConversationID
 				_ = h.store.UpdateRunState(context.Background(), run.ID, domain.RunWaitingHITL, run.CurrentStageID, cur, false)
+				h.mu.Lock()
+				notify := h.onNotifyRun
+				h.mu.Unlock()
+				if notify != nil {
+					notify()
+				}
 			}
 		}
 		return HITLResult{

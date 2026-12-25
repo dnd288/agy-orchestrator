@@ -108,12 +108,12 @@ func (s *Store) InsertGuardrailReport(ctx context.Context, gr *domain.GuardrailR
 			id, pod_ticket_id, room_id, run_id, stage_exec_id, stage_id, role_id, passed,
 			scope_passed, changed_paths_json, violating_json, rolled_back_json,
 			permission_passed, budget_passed, budget_reason,
-			verify_passed, verify_outputs_json, summary, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			verify_passed, verify_outputs_json, hook_summary_json, summary, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		gr.ID, gr.PodTicketID, gr.RoomID, gr.RunID, nullStr(gr.StageExecID), nullStr(gr.StageID), nullStr(gr.RoleID), boolToInt(gr.Passed),
 		boolToInt(gr.ScopePassed), mustJSON(gr.ChangedPaths, "[]"), mustJSON(gr.ViolatingPaths, "[]"), mustJSON(gr.RolledBackPaths, "[]"),
 		boolToInt(gr.PermissionPassed), boolToInt(gr.BudgetPassed), nullStr(gr.BudgetReason),
-		boolToInt(gr.VerifyPassed), mustJSON(gr.VerifyOutputs, "[]"), gr.Summary, gr.CreatedAt)
+		boolToInt(gr.VerifyPassed), mustJSON(gr.VerifyOutputs, "[]"), mustJSON(gr.HookSummary, "{}"), gr.Summary, gr.CreatedAt)
 	return err
 }
 
@@ -125,7 +125,7 @@ func (s *Store) ListGuardrailReports(ctx context.Context, roomID string) ([]doma
 			gr.passed,
 			gr.scope_passed, gr.changed_paths_json, gr.violating_json, gr.rolled_back_json,
 			gr.permission_passed, gr.budget_passed, gr.budget_reason,
-			gr.verify_passed, gr.verify_outputs_json, gr.summary, gr.created_at
+			gr.verify_passed, gr.verify_outputs_json, gr.hook_summary_json, gr.summary, gr.created_at
 		FROM guardrail_reports gr
 		LEFT JOIN pod_tickets pt ON pt.id = gr.pod_ticket_id
 		WHERE gr.room_id = ? ORDER BY gr.created_at ASC`, roomID)
@@ -136,12 +136,12 @@ func (s *Store) ListGuardrailReports(ctx context.Context, roomID string) ([]doma
 	out := []domain.GuardrailReport{}
 	for rows.Next() {
 		var gr domain.GuardrailReport
-		var seID, stageID, roleID, chJSON, vJSON, rbJSON, bReason, voJSON sql.NullString
+		var seID, stageID, roleID, chJSON, vJSON, rbJSON, bReason, voJSON, hkJSON sql.NullString
 		var passed, scopeP, permP, budP, verP int
 		if err := rows.Scan(&gr.ID, &gr.PodTicketID, &gr.RoomID, &gr.RunID, &seID, &stageID, &roleID, &passed,
 			&scopeP, &chJSON, &vJSON, &rbJSON,
 			&permP, &budP, &bReason,
-			&verP, &voJSON, &gr.Summary, &gr.CreatedAt); err != nil {
+			&verP, &voJSON, &hkJSON, &gr.Summary, &gr.CreatedAt); err != nil {
 			return nil, err
 		}
 		gr.StageExecID = seID.String
@@ -161,6 +161,12 @@ func (s *Store) ListGuardrailReports(ctx context.Context, roomID string) ([]doma
 		_ = json.Unmarshal([]byte(vJSON.String), &gr.ViolatingPaths)
 		_ = json.Unmarshal([]byte(rbJSON.String), &gr.RolledBackPaths)
 		_ = json.Unmarshal([]byte(voJSON.String), &gr.VerifyOutputs)
+		if hkRaw := hkJSON.String; hkRaw != "" && hkRaw != "{}" && hkRaw != "null" {
+			var hs domain.HookSummary
+			if json.Unmarshal([]byte(hkRaw), &hs) == nil && (hs.PreToolDenies > 0 || hs.PostToolFormats > 0 || hs.PostToolWarnings > 0 || hs.StopRetries > 0 || len(hs.Events) > 0) {
+				gr.HookSummary = &hs
+			}
+		}
 		out = append(out, gr)
 	}
 	return out, rows.Err()

@@ -119,8 +119,12 @@ pod:
     max_tokens: 250000
     max_cost_usd: 2.50
     verify_commands: ["go test ./..."]
+    fast_verify_commands: ["go vet ./..."]
+    max_stop_retries: 2
     require_clean_git: false
 ```
+
+Roles also support optional `env_vars: [...]` (injecting only declared keys from gitignored mode-`0600` `<repo>/.ao/secrets.env`, auto-redacted across traces/UI) and `required_tools: [...]`.
 
 ### `watch` Block (0-Token Polling)
 

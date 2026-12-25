@@ -80,11 +80,11 @@ func (s *Store) CreateBatchRun(ctx context.Context, b *domain.BatchRun, items []
 
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO batch_items (
-				id, batch_id, item_key, title, playbook_id, wave_index, batch_order,
+				id, batch_id, item_key, title, source_type, source_url, playbook_id, wave_index, batch_order,
 				depends_on_json, expected_json, prompt, vars_json, room_id, run_id,
 				status, merge_sha, conflict_json, error_message, created_at, started_at, finished_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			it.ID, it.BatchID, it.ItemKey, it.Title, nullStr(it.PlaybookID), it.WaveIndex, it.BatchOrder,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.ID, it.BatchID, it.ItemKey, it.Title, nullStr(it.SourceType), nullStr(it.SourceURL), nullStr(it.PlaybookID), it.WaveIndex, it.BatchOrder,
 			it.DependsOnJSON, it.ExpectedJSON, nullStr(it.Prompt), it.VarsJSON, nullStr(it.RoomID), nullStr(it.RunID),
 			it.Status, nullStr(it.MergeSHA), it.ConflictJSON, nullStr(it.ErrorMessage), it.CreatedAt, nullStr(it.StartedAt), nullStr(it.FinishedAt),
 		)
@@ -173,7 +173,7 @@ func (s *Store) ListBatchRuns(ctx context.Context, status string, limit int) ([]
 
 func (s *Store) ListBatchItems(ctx context.Context, batchID string) ([]domain.BatchItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, batch_id, item_key, title, playbook_id, wave_index, batch_order,
+		SELECT id, batch_id, item_key, title, source_type, source_url, playbook_id, wave_index, batch_order,
 			depends_on_json, expected_json, prompt, vars_json, room_id, run_id,
 			status, merge_sha, conflict_json, error_message, created_at, started_at, finished_at
 		FROM batch_items WHERE batch_id = ? ORDER BY wave_index ASC, batch_order ASC, created_at ASC`, batchID)
@@ -184,14 +184,16 @@ func (s *Store) ListBatchItems(ctx context.Context, batchID string) ([]domain.Ba
 	out := []domain.BatchItem{}
 	for rows.Next() {
 		var it domain.BatchItem
-		var pbID, prompt, roomID, runID, mergeSHA, errMsg, started, finished sql.NullString
+		var srcType, srcURL, pbID, prompt, roomID, runID, mergeSHA, errMsg, started, finished sql.NullString
 		if err := rows.Scan(
-			&it.ID, &it.BatchID, &it.ItemKey, &it.Title, &pbID, &it.WaveIndex, &it.BatchOrder,
+			&it.ID, &it.BatchID, &it.ItemKey, &it.Title, &srcType, &srcURL, &pbID, &it.WaveIndex, &it.BatchOrder,
 			&it.DependsOnJSON, &it.ExpectedJSON, &prompt, &it.VarsJSON, &roomID, &runID,
 			&it.Status, &mergeSHA, &it.ConflictJSON, &errMsg, &it.CreatedAt, &started, &finished,
 		); err != nil {
 			return nil, err
 		}
+		it.SourceType = srcType.String
+		it.SourceURL = srcURL.String
 		it.PlaybookID = pbID.String
 		it.Prompt = prompt.String
 		it.RoomID = roomID.String

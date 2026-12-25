@@ -155,15 +155,17 @@ agy --agent ao-builder
 ```
 
 What happens step by step:
-1. **Silent Discovery (`ao-interview`)**: `ao-builder` runs a single `ao_execute(scope="read")` scan calling `ao.inspectProject`, `ao.listModels` (including `hostOrchestratorDefaults` and planner/executor capability flags), `ao.listArchetypes`, `ao.listSkills`, and `ao.listPlaybooks`, and consults `ao_search(query="playbook_schema")` (or `ao://schema/playbook`) to understand your stack and suggested test commands.
-2. **One-Question Interview**: Instead of asking for raw YAML, `ao-builder` asks concise outcome questions one at a time (goal, writable scope, test/verify commands, Pod execution style including `/boost` & `/teamwork`, Single vs Dual-Model Orchestrator defaulting small/fast tasks & executors to **Gemini Helium**, and HITL checkpoints).
+1. **Silent Discovery (`ao-interview`)**: `ao-builder` runs a single `ao_execute(scope="read")` scan calling `ao.inspectProject` (including `capabilities`: installed CLIs + auth status, MCP server names, repo CI signals, existing hooks/queues, and secret/env key names only), `ao.listModels` (including `hostOrchestratorDefaults` and planner/executor capability flags), `ao.listArchetypes`, `ao.listSkills`, and `ao.listPlaybooks`, and consults `ao_search(query="playbook_schema")` (or `ao://schema/playbook`) to understand your stack and suggested test commands.
+2. **One-Question Interview**: Instead of asking for raw YAML, `ao-builder` asks concise outcome questions one at a time (goal, external tools & missing CLI/MCP setup, writable scope, `gitMode`: `commit` vs `local_excluded`, fast hook checks vs heavy verify commands, Pod execution style including `/boost` & `/teamwork`, Single vs Dual-Model Orchestrator defaulting small/fast tasks & executors to **Gemini Helium**, and HITL checkpoints).
 3. **2-Topology Proposal**: `ao-builder` compares **Option A (Lean Controlled Flow)** vs **Option B (2-End Audited Cross-Model Factory / Swarm / Boost)** with a Mermaid flow and Role/Pod Mode/Model (or `Planner -> Executor`)/Guardrail table.
 4. **Atomic Project Deployment (`ao_execute(scope="studio")` -> `ao.setupProject`)**: Once you confirm, `ao-builder` writes:
-   - `<repo>/.ao/playbook.yaml` — System 0-1-2 stages & 4-layer guardrails
+   - `<repo>/.ao/playbooks/<id>.yaml` — System 0-1-2 stages & 4-layer guardrails
+   - `<repo>/.ao/hooks.yaml` + `<repo>/.agents/hooks.json` — dual-mode project lifecycle hooks (`ao hook pre-tool|post-tool|stop`)
+   - `<repo>/.ao/secrets.env` — optional mode-`0600` always-gitignored secret template (injected only into roles declaring `env_vars`)
    - `<repo>/.agents/agents/<role>/agent.md` — static project role definitions
-   - `<repo>/.agents/skills/<name>/SKILL.md` — optional project-specific skills
-   - `<repo>/.git/info/exclude` — keeps runtime files (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/runtime/`, `.ao/swarm_brief.md`) untracked
-5. **Launch & Optimize (`ao-operate`)**: `ao-builder` creates a War-Room & starts execution in one `ao_execute(scope="studio")` batch (`ao.createRoom` + `ao.startRun`), gives you the direct link `http://127.0.0.1:3095`, and can inspect finished runs with `ao.analyzeRun`, `ao.getRunTrace`, and `ao.analyzePlaybook` to tune budgets, scopes, or parallel splits.
+   - `<repo>/.agents/skills/<name>/SKILL.md` — project-specific & `<tool>-ops` skills for discovered CLIs/MCPs
+   - `.git/info/exclude` (plus `.gitignore` entry for `.ao/secrets.env` under `commit` mode) — keeps runtime files hidden (and under `local_excluded`, hides `.ao/` + `.agents/` too while mirroring hooks into linked worktrees)
+5. **Work Queues, Launch & Optimize (`ao-operate`)**: For multi-ticket work (PRD, GitHub, Jira, Confluence, Azure DevOps), `ao-builder` writes a Universal Work Queue to `<repo>/.ao/queues/<name>.json` via `ao.writeQueue` for confirmation and runs `ao.startBatch` (supporting `git_worktree`, non-git `project_dir`, and `scratch_ro`); for single tasks it calls `ao.createRoom` + `ao.startRun` directly. It shares `http://127.0.0.1:3095` and inspects finished runs with `ao.analyzeRun`, `ao.getRunTrace`, and `ao.analyzePlaybook`.
 
 ---
 
@@ -175,14 +177,14 @@ Open `http://127.0.0.1:3095` (or your `tailscale serve` HTTPS URL on `:3096`) to
    - Displays the **`Monitor`** badge, live System 1 backend + loaded playbooks badge, real-time SSE sync across all **25 named events**, and a read-only **Runtime** modal (`SettingsModal`).
    - Protected by React `ErrorBoundary` wrappers at both root and room-panel levels.
 2. **Batch Wave Monitor (`Batches` / `BatchWavesView`)**:
-   - Read-only Wave 1..N matrix showing active/historical Batch Wave runs, item status pills (`PENDING`, `RUNNING`, `MERGING`, `SUCCEEDED`, `MERGE_CONFLICT`, `FAILED`, `SKIPPED`), upstream `dependsOn` tags, short `mergeSha`, conflict paths, and one-click **Open Room** links.
+   - Read-only Wave 1..N matrix showing active/historical Batch Wave runs, item status pills (`PENDING`, `RUNNING`, `WAITING_HITL`, `MERGING`, `SUCCEEDED`, `MERGE_CONFLICT`, `FAILED`, `SKIPPED`), upstream `dependsOn` tags, clickable external `sourceUrl` ticket links (`sourceType`), short `mergeSha`, conflict paths, and one-click **Open Room** links.
 3. **Playbooks Visualizer & Efficiency (`PlaybooksView`)**:
    - Browse loaded playbooks (`embedded`, `global`, `project`), switch the `@xyflow/react` canvas between **Workflow DAG** (including `WatchNode` cards and `Boost`/`Teamwork`/`Orch` badges) and **Role Topology** views, click any node to open the read-only inspector (`PlaybookInspectorSidebar`) with one-click **Copy `ao-builder` Edit Prompt**, or inspect the **Efficiency** tab (`PlaybookEfficiencyPanel`) for cross-run `Tokens/task (k)`, cache hit rate, waste tokens, per-role breakdown, bypassed LLM calls, and 0-token optimization hints.
 4. **Rooms Monitor (`Rooms`)**:
    - **Room Rail (`RoomTree`)** on the left (and mobile slide-over drawer) lists rooms with live status indicators (`INTAKE`, `RUNNING`, `WAITING_HITL`, `APPROVED`, `MERGED`, `FAILED`) and `All | Active | HITL` filters.
    - **`DagStrip`** tracks stage-by-stage progress (`PENDING`, `RUNNING`, `WATCHING`, `SUCCEEDED`, `FAILED`).
    - **5 Room Tabs** (accessible on desktop, tablet, and 4-tab mobile bottom navigation):
-     - **Feed**: Unified live timeline with **GFM Markdown** (`react-markdown` + `remark-gfm`), `WatchStatusCard`s (live poll countdown, `0 tokens`), `WorkerCard`s (Orchestrator `Planner → Executor` pair & `teamworkIntegrity` pills + expandable `LiveStdoutBox`), `GuardrailCard`s (Scope, Perm, Budget, Verify pills + rolled-back paths + verify stdout), `@pm` summaries, **`HitlAutoResolvedPanel`** (`Pending` & `Auto-Resolved` audit trail with confidence + `evidence_quote`), and read-only `HitlResumeBanner` (copyable `agy --resume <id>` command).
+     - **Feed**: Unified live timeline with **GFM Markdown** (`react-markdown` + `remark-gfm`), `WatchStatusCard`s (live poll countdown, `0 tokens`), `WorkerCard`s (Orchestrator `Planner → Executor` pair & `teamworkIntegrity` pills + expandable `LiveStdoutBox`), `GuardrailCard`s (Scope, Perm, Budget, Verify + in-flight **Hooks** pills, rolled-back paths, hook event log & verify stdout), `@pm` summaries, **`HitlAutoResolvedPanel`** (`Pending` & `Auto-Resolved` audit trail with confidence + `evidence_quote`), and read-only `HitlResumeBanner` (copyable `agy --resume <id>` command).
      - **Artifacts**: Unified viewer combining **Room Artifacts** (DB versions `v1`, `v2`, ..., inline HTML `View Report` via `goldmark` GFM / raw HTML passthrough, GFM Preview, and line-by-line Diff) and **Scoped Workspace Reports** (`docs/reports`, `.ao/reports`, `.ao/artifacts` — matching room reports sorted first, inline `<iframe>` for standalone HTML reports, GFM Markdown, formatted JSON/Text, and grouped **Screenshots** gallery).
      - **Debate**: Read-only Cross-Model `DebateFinding` cards (`HALLUCINATION`, `MUST_FIX`, `RISK`, `JUDGMENT_CALL`) with critiques and recorded verdicts.
      - **Trace**: Inspect run KPIs (`Wall Time`, `Speedup`, `Cache Hit`, `Tokens`, `Cost`, `Guardrail Blocks`, `Sys0 Gates`, `Bypassed LLM`, `Errors`), zero-token **Detected Bottlenecks**, and the **Span Waterfall**.
@@ -326,7 +328,8 @@ All Pods always execute through `agy` CLI (`--sandbox` / scoped execution), whil
 | `ao setup` | `[--yes] [--dry-run] [--port 3095] [--transport http\|stdio]` | Merge `mcpServers.ao` into `~/.gemini/config/mcp_config.json`, install `ao-builder` + 8 skills, and seed `~/.ao/`. |
 | `ao mcp` | *(no flags)* | Run JSON-RPC 2.0 MCP server over `stdin`/`stdout`. |
 | `ao exec` | `[--scope read\|pod\|studio] [--room <id>] [--search] [<code> \| --file \| --stdin]` | Execute `ao.*` Hybrid Code Mode JS (or SDK discovery via `--search`) over `/mcp` with local SQLite fallback for terminal & swarm workers. |
-| `ao batch` | `--queue <path> --playbook <id> [--repo <path>] [--concurrency 2] [--dry-run] [--wait] \| list \| status \| cancel \| resume` | Plan & run dependency-ordered parallel War-Room waves with path-overlap guard, serialized auto-merge, and queue status sync. |
+| `ao batch` | `--queue <path> --playbook <id> [--repo <path>] [--concurrency 2] [--dry-run] [--wait] \| list \| status \| cancel \| resume` | Plan & run dependency-ordered parallel War-Room waves (supports `git_worktree`, non-git `project_dir`, `WAITING_HITL` slot release, serialized auto-merge, and queue status sync). |
+| `ao hook` | `pre-tool \| post-tool \| stop` | Execute dual-mode project lifecycle hooks configured in `.ao/hooks.yaml` + `.agents/hooks.json` (no-op `{}` outside configured repos). |
 | `ao validate` | `<playbook.yaml> [...]` | Validate one or more `ao/v1` playbooks (DAG cycles, roles, stage kinds, budgets, destructive gate commands). |
 | `ao import-workmesh` | `[--out <ao-playbook.yaml>] <workmesh-playbook.yaml>` | Convert a legacy Workmesh YAML playbook into Antigravity-native `ao/v1`. |
 | `ao run` | `--playbook <id> --title <task> [--repo <path>] [--prompt <text>]` | Create a `git_worktree` room, execute the playbook DAG headlessly, and poll until completion. |
@@ -353,4 +356,4 @@ All Pods always execute through `agy` CLI (`--sandbox` / scoped execution), whil
 - **[Playbooks, Archetypes & Skills](./docs/PLAYBOOKS.md)** — Complete `ao/v1` YAML specification, all 8 stage kinds (including `watch`), Dual-Model `orchestrator` roles, `boost`/`teamwork` Pod modes, template variables (`{{vars.*}}`), catalog reference, validation limits, and Workmesh migration.
 - **[MCP & HTTP API Reference](./docs/MCP_AND_API.md)** — Setup snippets, the 4 Hybrid Code Mode MCP tools & `ao.*` JS SDK, `ao exec` CLI parity, 3 resources, 1 prompt, 45 REST/SSE endpoints, and 25 SSE event types.
 - **[Web UI Workbench Guide](./docs/WEB_UI.md)** — Read-Only Quiet Obsidian monitoring UI (`Rooms`, `Batches`, `Playbooks`), Watch & Auto-Resolved HITL panels, GFM `RichText`, Unified Artifacts & Workspace Reports, Debate Matrix, Trace Inspector, and Host Runtime Status.
-- **[Architecture & Engineering Decision Log](./docs/DECISION_LOG.md)** — Chronological design decisions (`DEC-01`..`DEC-30`).
+- **[Architecture & Engineering Decision Log](./docs/DECISION_LOG.md)** — Chronological design decisions (`DEC-01`..`DEC-38`).

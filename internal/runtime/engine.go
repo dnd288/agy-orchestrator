@@ -83,6 +83,7 @@ func NewEngine(opts EngineOpts) *Engine {
 	e.pmCurator = NewPMCurator(opts.Store, opts.Config, runner, e.emitEvent)
 	e.hitl.SetAutoResumeHandler(e.handleAutoResumeHITL)
 	e.hitl.SetOverrideHooks(e.SteerRoom, e.pauseRunForOverride)
+	e.hitl.SetRunNotifyHook(e.notifyRunFinished)
 	return e
 }
 
@@ -300,6 +301,7 @@ func (e *Engine) handleAutoResumeHITL(ctx context.Context, cp domain.HITLCheckpo
 			if cp.Status == domain.HITLRejected {
 				_ = e.store.UpdateRunState(ctx, run.ID, domain.RunFailed, run.CurrentStageID, run.ResumeCursor, true)
 				_ = e.store.UpdateRoomStatus(ctx, cp.RoomID, domain.RoomFailed)
+				e.notifyRunFinished()
 			} else {
 				if strings.EqualFold(strings.TrimSpace(cp.Decision), "Skip & Continue") && run.ResumeCursor.WatchStageID != "" {
 					run.ResumeCursor.CompletedNodes = append(run.ResumeCursor.CompletedNodes, run.ResumeCursor.WatchStageID)
@@ -307,6 +309,7 @@ func (e *Engine) handleAutoResumeHITL(ctx context.Context, cp domain.HITLCheckpo
 					_ = e.store.UpdateRunState(ctx, run.ID, run.Status, run.CurrentStageID, run.ResumeCursor, false)
 				}
 				_, _ = e.ResumeRun(ctx, cp.RoomID, run.ID, cp.Note)
+				e.notifyRunFinished()
 			}
 		}
 	}
@@ -318,6 +321,7 @@ func (e *Engine) pauseRunForOverride(ctx context.Context, roomID, runID, checkpo
 			cur := run.ResumeCursor
 			cur.PausedAtHitlID = checkpointID
 			_ = e.store.UpdateRunState(ctx, runID, domain.RunWaitingHITL, run.CurrentStageID, cur, false)
+			e.notifyRunFinished()
 		}
 	}
 	e.runsMu.Lock()
@@ -630,6 +634,7 @@ func (e *Engine) executeDAG(ctx context.Context, rm domain.Room, pb playbook.Pla
 			_ = e.store.UpdateRunState(ctx, run.ID, domain.RunWaitingHITL, nextStage.ID, st.cursor, false)
 			_ = e.store.UpdateRoomStatus(ctx, rm.ID, domain.RoomWaitingHITL)
 			e.emitEvent(domain.SSEEvent{Type: "run.waiting_hitl", RoomID: rm.ID, Payload: map[string]any{"runId": run.ID, "stageId": nextStage.ID}})
+			e.notifyRunFinished()
 			return
 		}
 

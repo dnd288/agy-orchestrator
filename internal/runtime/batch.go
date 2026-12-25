@@ -18,6 +18,8 @@ import (
 type BatchItemSpec struct {
 	Key           string            `json:"key"`
 	Title         string            `json:"title"`
+	SourceType    string            `json:"sourceType,omitempty"`
+	SourceURL     string            `json:"sourceUrl,omitempty"`
 	PlaybookID    string            `json:"playbookId,omitempty"`
 	DependsOn     []string          `json:"dependsOn,omitempty"`
 	ExpectedPaths []string          `json:"expectedPaths,omitempty"`
@@ -128,6 +130,8 @@ func ComputeBatchWaves(specs []BatchItemSpec, preSatisfied []string) ([]domain.B
 		out = append(out, domain.BatchItem{
 			ItemKey:       k,
 			Title:         firstNonEmpty(s.Title, k),
+			SourceType:    strings.TrimSpace(s.SourceType),
+			SourceURL:     strings.TrimSpace(s.SourceURL),
 			PlaybookID:    strings.TrimSpace(s.PlaybookID),
 			WaveIndex:     assignedWave[k],
 			DependsOn:     s.DependsOn,
@@ -202,6 +206,14 @@ func hasPathOverlap(a, b []string, ignored ...[]string) bool {
 		}
 	}
 	return false
+}
+
+func isGitDir(ctx context.Context, repoPath string) bool {
+	if strings.TrimSpace(repoPath) == "" {
+		return false
+	}
+	_, err := runGitCmd(ctx, repoPath, "rev-parse", "--git-dir")
+	return err == nil
 }
 
 func detectGitBranch(ctx context.Context, repoPath string) string {
@@ -317,10 +329,17 @@ func (e *Engine) StartBatch(ctx context.Context, req BatchStartRequest) (domain.
 	if req.AvoidPathOverlap != nil {
 		avoidOverlap = *req.AvoidPathOverlap
 	}
-	wsMode := firstNonEmpty(req.WorkspaceMode, domain.WorkspaceGitWorktree)
 	var pbBatch *playbook.BatchPolicyConfig
+	pbWSMode := ""
 	if pb, ok := e.GetPlaybookForRepo(req.PlaybookID, repoPath); ok {
 		pbBatch = pb.Batch
+		pbWSMode = strings.TrimSpace(pb.WorkspaceMode)
+	}
+	wsMode := firstNonEmpty(req.WorkspaceMode, pbWSMode, domain.WorkspaceGitWorktree)
+	repoIsGit := isGitDir(ctx, repoPath)
+	if wsMode == domain.WorkspaceGitWorktree && !repoIsGit {
+		wsMode = domain.WorkspaceProjectDir
+		autoMerge = false
 	}
 	ignoredOverlap := append([]string(nil), req.IgnoredOverlapPaths...)
 	if len(ignoredOverlap) == 0 && pbBatch != nil {
@@ -349,7 +368,10 @@ func (e *Engine) StartBatch(ctx context.Context, req BatchStartRequest) (domain.
 	default:
 		return domain.BatchDetail{}, fmt.Errorf("invalid onMergeConflict %q (expected pause_item|skip_merge|resolve_pod)", conflictPolicy)
 	}
-	baseBranch := firstNonEmpty(req.BaseBranch, detectGitBranch(ctx, repoPath))
+	baseBranch := ""
+	if repoIsGit {
+		baseBranch = firstNonEmpty(req.BaseBranch, detectGitBranch(ctx, repoPath))
+	}
 	title := firstNonEmpty(req.Title, fmt.Sprintf("%s batch (%d items)", req.PlaybookID, len(items)))
 
 	batch := domain.BatchRun{
@@ -452,7 +474,7 @@ func (e *Engine) CancelBatch(ctx context.Context, batchID string) (domain.BatchD
 	for i := range detail.Items {
 		it := &detail.Items[i]
 		switch it.Status {
-		case domain.BatchItemRunning:
+		case domain.BatchItemRunning, domain.BatchItemWaitingHITL:
 			if it.RoomID != "" && it.RunID != "" {
 				_ = e.CancelRun(ctx, it.RoomID, it.RunID)
 			}
@@ -538,10 +560,10 @@ func (e *Engine) runBatchLoop(ctx context.Context, batch domain.BatchRun) {
 			return
 		}
 
-		// 1. Reconcile running items whose child Run reached terminal status
+		// 1. Reconcile running / waiting-HITL items with child Run status
 		for i := range items {
 			it := &items[i]
-			if it.Status != domain.BatchItemRunning || it.RunID == "" {
+			if (it.Status != domain.BatchItemRunning && it.Status != domain.BatchItemWaitingHITL) || it.RunID == "" {
 				continue
 			}
 			run, rerr := e.store.GetRun(context.Background(), it.RunID)
@@ -551,6 +573,18 @@ func (e *Engine) runBatchLoop(ctx context.Context, batch domain.BatchRun) {
 			rm, _ := e.store.GetRoom(context.Background(), it.RoomID)
 
 			switch run.Status {
+			case domain.RunWaitingHITL:
+				if it.Status != domain.BatchItemWaitingHITL {
+					it.Status = domain.BatchItemWaitingHITL
+					_ = e.store.UpdateBatchItem(context.Background(), it)
+					e.emitEvent(domain.SSEEvent{Type: "batch.item_updated", RoomID: batch.ParentRoomID, Payload: it})
+				}
+			case domain.RunRunning:
+				if it.Status == domain.BatchItemWaitingHITL {
+					it.Status = domain.BatchItemRunning
+					_ = e.store.UpdateBatchItem(context.Background(), it)
+					e.emitEvent(domain.SSEEvent{Type: "batch.item_updated", RoomID: batch.ParentRoomID, Payload: it})
+				}
 			case domain.RunCompleted:
 				e.finalizeSucceededBatchItem(ctx, batch, it, rm)
 			case domain.RunFailed, domain.RunCancelled, domain.RunInterrupted:
@@ -653,13 +687,22 @@ func (e *Engine) runBatchLoop(ctx context.Context, batch domain.BatchRun) {
 				}
 
 				pbID := firstNonEmpty(cand.PlaybookID, batch.PlaybookID)
-				var ctxMeta map[string]any
+				ctxMeta := map[string]any{}
 				if len(cand.Vars) > 0 {
 					varsMap := make(map[string]any, len(cand.Vars))
 					for k, v := range cand.Vars {
 						varsMap[k] = v
 					}
-					ctxMeta = map[string]any{"vars": varsMap}
+					ctxMeta["vars"] = varsMap
+				}
+				if cand.SourceType != "" {
+					ctxMeta["sourceType"] = cand.SourceType
+				}
+				if cand.SourceURL != "" {
+					ctxMeta["sourceUrl"] = cand.SourceURL
+				}
+				if len(ctxMeta) == 0 {
+					ctxMeta = nil
 				}
 				childRM := domain.Room{
 					ParentRoomID:  batch.ParentRoomID,
@@ -717,7 +760,7 @@ func (e *Engine) runBatchLoop(ctx context.Context, batch domain.BatchRun) {
 		failures := 0
 		for _, it := range items {
 			switch it.Status {
-			case domain.BatchItemPending, domain.BatchItemRunning, domain.BatchItemMerging:
+			case domain.BatchItemPending, domain.BatchItemRunning, domain.BatchItemWaitingHITL, domain.BatchItemMerging:
 				pendingOrRunning++
 			case domain.BatchItemSucceeded:
 				succeeded++
@@ -843,6 +886,8 @@ func (e *Engine) finalizeSucceededBatchItem(ctx context.Context, batch domain.Ba
 		_ = e.workspaceMgr.RemoveWorktree(context.Background(), rm.RepoPath, rm.WorktreePath, rm.IsolatedGitMeta)
 		_ = agy.DeleteManagedBranch(context.Background(), rm.RepoPath, rm.BranchName, false)
 		it.MergeSHA = sha
+	} else if batch.QueueFilePath != "" {
+		_ = SyncQueueFileItemDone(ctx, rm.RepoPath, batch.QueueFilePath, it.ItemKey, "")
 	}
 
 	it.Status = domain.BatchItemSucceeded

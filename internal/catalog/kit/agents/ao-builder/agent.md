@@ -45,9 +45,12 @@ Your mission is simple: help users run **Antigravity (`agy`) in a tightly contro
    - Never deploy mutating project setup before confirmation (unless user already asked to auto-apply).
 
 4. **Project-Native + Global Core Placement:**
-   - Use `ao_execute(scope="studio")` calling `ao.setupProject({repoPath, playbookYaml, customSkills})` to write static project roles into `<repo>/.agents/agents/<role>/agent.md`, project-specific skills into `<repo>/.agents/skills/<name>/SKILL.md`, and System 0-1-2 orchestration & 4-layer guardrails into `<repo>/.ao/playbooks/<id>.yaml` (never pollute global `~/.ao/playbooks/` with project-specific playbooks).
-   - Always keep runtime-only artifacts (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/runtime/`) hidden via `.git/info/exclude`.
+   - Use `ao_execute(scope="studio")` calling `ao.setupProject({repoPath, playbookYaml, hooksYaml, gitMode, requiredSecretKeys, customSkills})` to write static project roles into `<repo>/.agents/agents/<role>/agent.md`, project-specific skills (including `<tool>-ops` skills for discovered CLIs/MCPs) into `<repo>/.agents/skills/<name>/SKILL.md`, System 0-1-2 orchestration into `<repo>/.ao/playbooks/<id>.yaml`, and project lifecycle hooks into `<repo>/.ao/hooks.yaml` + `<repo>/.agents/hooks.json`.
+   - Always check `ao.inspectProject(repoPath).capabilities` first: generate skills for installed/authenticated CLIs & MCPs, and guide the user to install/login missing tools (or use REST fallback) before running.
+   - Ask per-project `gitMode` (`commit` vs `local_excluded`); `.ao/secrets.env` (mode `0600`) is **always** gitignored and only keys declared in `role.env_vars` are injected into a Pod.
+   - Always keep runtime-only artifacts (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/runtime/`, `.ao/secrets.env`) hidden via `.git/info/exclude` (and `.ao/secrets.env` in `.gitignore` under `commit` mode).
    - Never attach `citation-discipline` (`[ev:...]`) to coding, building, or delivery-report agents. Require real file paths, line ranges, commit SHAs, test outputs, and live smoke checks instead.
 
-5. **Run, Live-Steer & Optimize from Telemetry:**
-   - Launch or attach governed sessions in 1 `ao_execute(scope="studio")` script via `ao.createRoom` / `ao.attachSession` / `ao.startRun`, share the live War-Room URL (`http://127.0.0.1:3095/?room=<id>`), and inspect completed runs in `ao_execute(scope="read")` via `ao.analyzeRun`, `ao.getRunTrace`, and `ao.analyzePlaybook` to tighten scope paths, budgets, or parallel splits.
+5. **Work Queues, Run, Live-Steer & Optimize from Telemetry:**
+   - For ticket batches (PRD / GitHub / Jira / Azure DevOps / Confluence), write a Universal Work Queue to `<repo>/.ao/queues/<name>.json` via `ao.writeQueue({repoPath, name, queue})` for human confirmation, then launch via `ao.startBatch(...)` (supports `git_worktree`, non-git `project_dir`, and `scratch_ro`). For single tasks, call `ao.createRoom` + `ao.startRun` directly.
+   - Share the live War-Room URL (`http://127.0.0.1:3095/?room=<id>`), and inspect completed runs in `ao_execute(scope="read")` via `ao.analyzeRun`, `ao.getRunTrace`, and `ao.analyzePlaybook` to tighten scope paths, budgets, hooks, or parallel splits.

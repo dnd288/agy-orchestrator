@@ -323,3 +323,46 @@ func SaveSecretsFile(path string, updates map[string]string, clearKeys []string)
 	cleanup = false
 	return nil
 }
+
+// LoadProjectSecrets reads project-local <repoPath>/.ao/secrets.env without mutating process env.
+func LoadProjectSecrets(repoPath string) (map[string]string, error) {
+	repoPath = strings.TrimSpace(repoPath)
+	if repoPath == "" {
+		return map[string]string{}, nil
+	}
+	path := filepath.Join(repoPath, ".ao", "secrets.env")
+	return ParseEnvFile(path)
+}
+
+// EnsureProjectSecretsTemplate creates a mode-0600 <repoPath>/.ao/secrets.env placeholder file only if absent.
+func EnsureProjectSecretsTemplate(repoPath string, keys []string) (string, bool, error) {
+	repoPath = strings.TrimSpace(repoPath)
+	if repoPath == "" {
+		return "", false, nil
+	}
+	path := filepath.Join(repoPath, ".ao", "secrets.env")
+	if _, err := os.Stat(path); err == nil {
+		return path, false, nil
+	} else if !os.IsNotExist(err) {
+		return path, false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return path, false, err
+	}
+	var buf strings.Builder
+	buf.WriteString("# Project-local secrets for agy-orchestrator (ao) — ALWAYS gitignored (mode 0600)\n")
+	buf.WriteString("# Values listed here are auto-redacted from traces/UI and injected ONLY into roles declaring env_vars.\n")
+	seen := map[string]bool{}
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] || !isAllowedSettingKey(k) {
+			continue
+		}
+		seen[k] = true
+		buf.WriteString("# " + k + "=\n")
+	}
+	if err := os.WriteFile(path, []byte(buf.String()), 0o600); err != nil {
+		return path, false, err
+	}
+	return path, true, nil
+}

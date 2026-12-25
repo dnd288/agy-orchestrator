@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -42,6 +43,9 @@ type PodExecRequest struct {
 	BinaryPath        string
 	BrainDir          string
 	MCPURL            string
+	HookPolicyFile    string
+	HookLogFile       string
+	RoleEnvVars       map[string]string
 	Timeout           time.Duration
 	SoftWrapupDelay   time.Duration // optional override for tests (0 = derive from SoftWrapupPct / default 80%)
 	Budget            *guardrail.BudgetTracker
@@ -656,6 +660,36 @@ func buildSanitizedEnv(req PodExecRequest) []string {
 	if req.WorkDir != "" {
 		if abs, err := filepath.Abs(req.WorkDir); err == nil {
 			env = append(env, "AO_WORK_DIR="+abs)
+		}
+	}
+	if req.HookPolicyFile != "" {
+		env = append(env, "AO_HOOK_POLICY_FILE="+req.HookPolicyFile)
+	}
+	if req.HookLogFile != "" {
+		env = append(env, "AO_HOOK_LOG_FILE="+req.HookLogFile)
+	}
+	if len(req.RoleEnvVars) > 0 {
+		keys := make([]string, 0, len(req.RoleEnvVars))
+		for k := range req.RoleEnvVars {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			uk := strings.ToUpper(strings.TrimSpace(k))
+			if uk == "" || strings.HasPrefix(uk, "AO_") {
+				continue
+			}
+			blocked := false
+			for _, pre := range blockedPrefixes {
+				if uk+"=" == pre {
+					blocked = true
+					break
+				}
+			}
+			if blocked {
+				continue
+			}
+			env = append(env, k+"="+req.RoleEnvVars[k])
 		}
 	}
 	return env

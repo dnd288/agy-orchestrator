@@ -18,6 +18,7 @@ import (
 	"agy-orchestrator/internal/config"
 	"agy-orchestrator/internal/domain"
 	"agy-orchestrator/internal/gate"
+	"agy-orchestrator/internal/hook"
 	"agy-orchestrator/internal/playbook"
 	"agy-orchestrator/internal/runtime"
 	"agy-orchestrator/internal/telemetry"
@@ -189,6 +190,7 @@ func inspectProjectRepo(repo string) map[string]any {
 	out["suggestedVerify"] = suggestedVerify
 	out["existingAgents"] = scanDirNames(filepath.Join(repo, ".agents", "agents"))
 	out["existingSkills"] = scanDirNames(filepath.Join(repo, ".agents", "skills"))
+	out["capabilities"] = config.ProbeHostCapabilities(repo)
 	return out
 }
 
@@ -1350,20 +1352,123 @@ func (s *Server) sdkSetupProject(cfg *config.Config, args []any) (any, error) {
 		}
 	}
 
+	hooksYAML := mapStr(m, "hooksYaml", "hooks_yaml")
+	gitMode := strings.ToLower(strings.TrimSpace(mapStr(m, "gitMode", "git_mode")))
+	if gitMode == "" {
+		gitMode = hook.GitModeCommit
+	}
+	if gitMode != hook.GitModeCommit && gitMode != hook.GitModeLocalExcl {
+		return nil, fmt.Errorf("invalid gitMode %q (expected commit|local_excluded)", gitMode)
+	}
+	requiredSecretKeys := mapStrSlice(m, "requiredSecretKeys", "required_secret_keys")
+
+	hooksYAMLPath := ""
+	hooksJSONPath := ""
+	if strings.TrimSpace(hooksYAML) != "" {
+		hp, herr := hook.ParsePolicyYAML([]byte(hooksYAML))
+		if herr != nil {
+			return nil, fmt.Errorf("invalid hooksYaml: %w", herr)
+		}
+		if hp.GitMode == "" {
+			hp.GitMode = gitMode
+		}
+		hooksYAMLPath = filepath.Join(repo, ".ao", "hooks.yaml")
+		if err := os.MkdirAll(filepath.Dir(hooksYAMLPath), 0o755); err != nil {
+			return nil, fmt.Errorf("mkdir .ao: %w", err)
+		}
+		if err := os.WriteFile(hooksYAMLPath, []byte(hooksYAML), 0o644); err != nil {
+			return nil, fmt.Errorf("write hooks.yaml: %w", err)
+		}
+		hooksJSON, jerr := hook.RenderHooksJSON(hp)
+		if jerr != nil {
+			return nil, fmt.Errorf("render hooks.json: %w", jerr)
+		}
+		hooksJSONPath = filepath.Join(repo, ".agents", "hooks.json")
+		if err := os.MkdirAll(filepath.Dir(hooksJSONPath), 0o755); err != nil {
+			return nil, fmt.Errorf("mkdir .agents: %w", err)
+		}
+		if err := os.WriteFile(hooksJSONPath, hooksJSON, 0o644); err != nil {
+			return nil, fmt.Errorf("write hooks.json: %w", err)
+		}
+	}
+
+	secretsTemplatePath := ""
+	if len(requiredSecretKeys) > 0 {
+		if sp, _, serr := config.EnsureProjectSecretsTemplate(repo, requiredSecretKeys); serr == nil {
+			secretsTemplatePath = sp
+		}
+	}
+
+	excludePatterns := append([]string(nil), agy.DefaultRuntimeExcludePatterns()...)
+	if gitMode == hook.GitModeLocalExcl {
+		excludePatterns = append(excludePatterns, ".ao/", ".agents/hooks.json", ".agents/agents/", ".agents/skills/")
+	}
 	excludeUpdated := false
-	if err := agy.EnsureGitInfoExclude(repo, agy.DefaultRuntimeExcludePatterns()...); err == nil {
+	if err := agy.EnsureGitInfoExclude(repo, excludePatterns...); err == nil {
 		excludeUpdated = true
+	}
+	if gitMode == hook.GitModeCommit {
+		if _, gerr := os.Stat(filepath.Join(repo, ".git")); gerr == nil {
+			_ = agy.EnsureGitignoreEntries(repo, ".ao/secrets.env")
+		}
 	}
 
 	reloaded := s.triggerReload()
 	return map[string]any{
-		"valid":         true,
-		"playbookPath":  pbPath,
-		"agentsWritten": wroteAgents,
-		"skillsWritten": wroteSkills,
-		"gitExcluded":   excludeUpdated,
-		"reloaded":      reloaded,
-		"uiUrl":         fmt.Sprintf("http://127.0.0.1:%d", cfg.Port),
+		"valid":               true,
+		"playbookPath":        pbPath,
+		"hooksYamlPath":       hooksYAMLPath,
+		"hooksJsonPath":       hooksJSONPath,
+		"gitMode":             gitMode,
+		"secretsTemplatePath": secretsTemplatePath,
+		"agentsWritten":       wroteAgents,
+		"skillsWritten":       wroteSkills,
+		"gitExcluded":         excludeUpdated,
+		"reloaded":            reloaded,
+		"uiUrl":               fmt.Sprintf("http://127.0.0.1:%d", cfg.Port),
+	}, nil
+}
+
+func (s *Server) sdkWriteQueue(args []any) (any, error) {
+	var m map[string]any
+	if len(args) > 0 {
+		m = asMap(args[0])
+	}
+	repo := mapStr(m, "repoPath", "repo_path")
+	name := strings.TrimSpace(mapStr(m, "name"))
+	if repo == "" || name == "" {
+		return nil, fmt.Errorf("repoPath and name are required")
+	}
+	cleanName := filepath.Base(name)
+	cleanName = strings.TrimSuffix(cleanName, ".json")
+	if cleanName == "" || cleanName == "." || cleanName == ".." || strings.ContainsAny(cleanName, `/\`) {
+		return nil, fmt.Errorf("invalid queue name %q", name)
+	}
+	rawQueue, ok := m["queue"]
+	if !ok || rawQueue == nil {
+		return nil, fmt.Errorf("queue object is required")
+	}
+	encoded, err := json.MarshalIndent(rawQueue, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode queue JSON: %w", err)
+	}
+	encoded = append(encoded, '\n')
+	var check struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(encoded, &check); err != nil || len(check.Items) == 0 {
+		return nil, fmt.Errorf("queue must be a JSON object with a non-empty items array")
+	}
+	dst := filepath.Join(repo, ".ao", "queues", cleanName+".json")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return nil, fmt.Errorf("mkdir queues dir: %w", err)
+	}
+	if err := os.WriteFile(dst, encoded, 0o644); err != nil {
+		return nil, fmt.Errorf("write queue file: %w", err)
+	}
+	return map[string]any{
+		"queuePath": dst,
+		"itemCount": len(check.Items),
 	}, nil
 }
 

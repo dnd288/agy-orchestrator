@@ -342,6 +342,9 @@ func (s *Server) handleExecute(ctx context.Context, args map[string]any) (res to
 	register("setupProject", "studio", func(a []any) (any, error) {
 		return s.sdkSetupProject(cfg, a)
 	})
+	register("writeQueue", "studio", func(a []any) (any, error) {
+		return s.sdkWriteQueue(a)
+	})
 	register("upsertPlaybook", "studio", func(a []any) (any, error) {
 		return s.sdkUpsertPlaybook(cfg, a)
 	})

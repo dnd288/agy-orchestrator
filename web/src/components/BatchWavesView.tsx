@@ -1,8 +1,17 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ArrowUpRight, GitBranch, GitMerge, Layers, RefreshCw } from "lucide-react";
+import { ArrowUpRight, ExternalLink, GitBranch, GitMerge, Layers, RefreshCw } from "lucide-react";
 import type { BatchDetail, BatchItem, BatchRun } from "../types";
 import { api } from "../lib/api";
 import { formatTimeShort, statusDotClass, statusLabel } from "../lib/format";
+
+function safeHttpUrl(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+    return trimmed;
+  }
+  return null;
+}
 
 function itemStatusClasses(status: string): string {
   switch (status.toUpperCase()) {
@@ -10,6 +19,7 @@ function itemStatusClasses(status: string): string {
       return "bg-[var(--status-pass-bg)] border-[var(--status-pass-border)] text-[var(--status-pass)]";
     case "RUNNING":
     case "MERGING":
+    case "WAITING_HITL":
       return "bg-[var(--status-watch-bg)] border-[var(--status-watch-border)] text-[var(--status-watch)]";
     case "FAILED":
     case "MERGE_CONFLICT":
@@ -252,6 +262,22 @@ export const BatchWavesView: React.FC<{
                                   {d}
                                 </span>
                               ))}
+                            </div>
+                          ) : null}
+
+                          {safeHttpUrl(it.sourceUrl) ? (
+                            <a
+                              href={safeHttpUrl(it.sourceUrl)!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[10.5px] font-mono text-[var(--accent)] hover:underline w-fit max-w-full truncate"
+                            >
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{it.sourceType ? `${it.sourceType}: ` : ""}{it.sourceUrl}</span>
+                            </a>
+                          ) : it.sourceType ? (
+                            <div className="text-[10.5px] font-mono text-[var(--fg-muted)]">
+                              source: {it.sourceType}
                             </div>
                           ) : null}
 

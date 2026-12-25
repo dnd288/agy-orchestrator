@@ -51,7 +51,7 @@ Instead of loading 30+ flat tool schemas and returning 80–215 KB raw dumps, `a
 
 | Method | Signature | Behavior / Returns |
 | :--- | :--- | :--- |
-| `ao.inspectProject` | `(repoPath)` | Scan stacks (`go`, `node/typescript`, `rust`, `python`, `dotnet`), suggested verify commands, git state, `.agents`/`.ao`. |
+| `ao.inspectProject` | `(repoPath)` | Scan stacks (`go`, `node/typescript`, `rust`, `python`, `dotnet`), suggested verify commands, git state, `.agents`/`.ao`, and `capabilities` (host CLIs + auth status, MCP server names, repo CI signals, hooks, queues, secret/env key names only). |
 | `ao.listModels` | `()` | Live `agy models`, `hostOrchestratorDefaults`, host status, System 1/2 backends. |
 | `ao.listPlaybooks` | `(opts?: string \| {repoPath?, full?})` | **Slim by default** (`id`, `name`, `source`, `workspaceMode`, `roles`, `stages` without full YAML/soul prompts). |
 | `ao.getPlaybook` | `(id, repoPath?)` | Complete `ao/v1` `Playbook` object by ID. |
@@ -88,7 +88,8 @@ Instead of loading 30+ flat tool schemas and returning 80–215 KB raw dumps, `a
 
 | Method | Signature | Behavior / Returns |
 | :--- | :--- | :--- |
-| `ao.setupProject` | `({repoPath, playbookYaml, customSkills?})` | Atomically write `<repo>/.ao/playbooks/<id>.yaml`, `.agents/agents/*`, custom skills, `.git/info/exclude`, and reload server. |
+| `ao.setupProject` | `({repoPath, playbookYaml, hooksYaml?, gitMode?, requiredSecretKeys?, customSkills?})` | Atomically write `<repo>/.ao/playbooks/<id>.yaml`, optional `.ao/hooks.yaml` + `.agents/hooks.json`, mode-`0600` gitignored `.ao/secrets.env` template, `.agents/agents/*`, custom skills, git ignore/exclude rules (`commit` or `local_excluded`), and reload server. |
+| `ao.writeQueue` | `({repoPath, name, queue})` | Validate and atomically save a Universal Work Queue JSON file to `<repo>/.ao/queues/<name>.json`. |
 | `ao.upsertPlaybook` | `({yaml, repoPath?})` | Validate & save global or project playbook. |
 | `ao.deletePlaybook` | `(id)` | Delete global playbook from `~/.ao/playbooks/`. |
 | `ao.upsertSkill` | `({slug, contentMd, repoPath?})` | Write global or project `SKILL.md`. |

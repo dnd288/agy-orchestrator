@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"agy-orchestrator/internal/domain"
@@ -21,27 +22,44 @@ var (
 )
 
 type Redactor struct {
+	mu       sync.RWMutex
 	literals []string
 }
 
 func NewRedactor(secrets ...string) *Redactor {
-	seen := make(map[string]bool)
-	var lits []string
+	r := &Redactor{}
+	r.AddSecrets(secrets...)
+	return r
+}
+
+func (r *Redactor) AddSecrets(secrets ...string) {
+	if r == nil || len(secrets) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seen := make(map[string]bool, len(r.literals)+len(secrets))
+	for _, s := range r.literals {
+		seen[s] = true
+	}
+	added := false
 	for _, s := range secrets {
 		t := strings.TrimSpace(s)
 		if len(t) < 8 || seen[t] {
 			continue
 		}
 		seen[t] = true
-		lits = append(lits, t)
+		r.literals = append(r.literals, t)
+		added = true
 	}
-	sort.Slice(lits, func(i, j int) bool {
-		if len(lits[i]) == len(lits[j]) {
-			return lits[i] < lits[j]
-		}
-		return len(lits[i]) > len(lits[j])
-	})
-	return &Redactor{literals: lits}
+	if added {
+		sort.Slice(r.literals, func(i, j int) bool {
+			if len(r.literals[i]) == len(r.literals[j]) {
+				return r.literals[i] < r.literals[j]
+			}
+			return len(r.literals[i]) > len(r.literals[j])
+		})
+	}
 }
 
 func (r *Redactor) Redact(s string) string {
@@ -50,7 +68,10 @@ func (r *Redactor) Redact(s string) string {
 	}
 	out := s
 	if r != nil {
-		for _, lit := range r.literals {
+		r.mu.RLock()
+		lits := r.literals
+		r.mu.RUnlock()
+		for _, lit := range lits {
 			if strings.Contains(out, lit) {
 				out = strings.ReplaceAll(out, lit, "[REDACTED]")
 			}

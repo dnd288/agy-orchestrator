@@ -105,9 +105,16 @@ func AnalyzeRunTrace(run domain.Run, playbookID string, spans []domain.TraceSpan
 		case domain.SpanKindModelFallback:
 			kpis.System0GateCount++
 			kpis.FallbackCount++
+		case domain.SpanKindHook:
+			kpis.System0GateCount++
+			kpis.BypassedLLMCalls++
+			if sp.Status == domain.SpanStatusError {
+				kpis.GuardrailBlockCount++
+				guardrailSpanIDs = append(guardrailSpanIDs, sp.ID)
+			}
 		}
 
-		if sp.SpanKind == domain.SpanKindModelFallback || sp.SpanKind == domain.SpanKindSoftSteer {
+		if sp.SpanKind == domain.SpanKindModelFallback || sp.SpanKind == domain.SpanKindSoftSteer || (sp.SpanKind == domain.SpanKindHook && sp.Status != domain.SpanStatusError) {
 			// System 0 resilience actions are tracked separately and should not inflate LLM error/retry waste counts.
 		} else {
 			if sp.Status == domain.SpanStatusError || sp.Status == domain.SpanStatusFallback {

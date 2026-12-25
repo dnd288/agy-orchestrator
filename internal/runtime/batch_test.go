@@ -395,3 +395,180 @@ echo '{"event":"result","result":{"conversation_id":"c-item","status":"SUCCESS",
 		t.Fatalf("expected custom merge commit templates in git log, got:\n%s", logOut)
 	}
 }
+
+func TestUniversalQueueNonGitBatchAndWaitingHITL(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. Universal Queue JSON (PRD / Jira / GitHub / Azure DevOps) + non-git project_dir
+	nonGitDir := t.TempDir()
+	queueDir := filepath.Join(nonGitDir, ".ao", "queues")
+	if err := os.MkdirAll(queueDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	queueFile := filepath.Join(queueDir, "prd-work.json")
+	queuePayload := map[string]any{
+		"items": []map[string]any{
+			{
+				"id":          "PRD-1",
+				"title":       "Draft onboarding PRD",
+				"source_type": "confluence",
+				"source_url":  "https://wiki.example.com/pages/101",
+				"description": "Define onboarding requirements",
+				"goal":        "Publish draft spec",
+				"status":      "pending",
+			},
+			{
+				"id":          "JIRA-42",
+				"title":       "Map auth roles",
+				"source_type": "jira",
+				"source_url":  "https://jira.example.com/browse/JIRA-42",
+				"depends_on":  []string{"PRD-1"},
+				"status":      "pending",
+			},
+		},
+	}
+	qBytes, _ := json.MarshalIndent(queuePayload, "", "  ")
+	if err := os.WriteFile(queueFile, qBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	specs, pre, err := LoadBatchItemsFromQueueFile(queueFile, QueueLoadOptions{})
+	if err != nil || len(pre) != 0 || len(specs) != 2 {
+		t.Fatalf("LoadBatchItemsFromQueueFile: specs=%d pre=%d err=%v", len(specs), len(pre), err)
+	}
+	if specs[0].SourceType != "confluence" || specs[0].SourceURL != "https://wiki.example.com/pages/101" {
+		t.Fatalf("unexpected source metadata on PRD-1: %+v", specs[0])
+	}
+	if strings.Contains(specs[0].Prompt, "needs_balancesim") {
+		t.Fatalf("expected generic PRD prompt to omit tuning-specific flags, got:\n%s", specs[0].Prompt)
+	}
+	if !strings.Contains(specs[0].Prompt, "https://wiki.example.com/pages/101") || !strings.Contains(specs[0].Prompt, "Define onboarding requirements") {
+		t.Fatalf("expected source URL and description in prompt, got:\n%s", specs[0].Prompt)
+	}
+
+	fastPB := playbook.Playbook{
+		ID:            "fast_pb",
+		Name:          "Fast Check",
+		WorkspaceMode: domain.WorkspaceProjectDir,
+		Stages: []playbook.Stage{
+			{ID: "check", Kind: "command_gate", Cmd: "echo ok", TimeoutSec: 10},
+		},
+	}
+	hitlPB := playbook.Playbook{
+		ID:            "hitl_pb",
+		Name:          "HITL Gate",
+		WorkspaceMode: domain.WorkspaceProjectDir,
+		Stages: []playbook.Stage{
+			{ID: "approve", Kind: "hitl_gate", Title: "Approve PRD"},
+		},
+	}
+	cfg := &config.Config{DataDir: t.TempDir()}
+	tr := telemetry.NewTracer(telemetry.TracerOpts{Store: st})
+	eng := NewEngine(EngineOpts{
+		Store:     st,
+		Config:    cfg,
+		Playbooks: map[string]playbook.Playbook{"fast_pb": fastPB, "hitl_pb": hitlPB},
+		Tracer:    tr,
+	})
+
+	// 2. Non-git Batch auto-downgrades git_worktree -> project_dir and marks queue items done on disk
+	ngDetail, err := eng.StartBatch(ctx, BatchStartRequest{
+		PlaybookID:     "fast_pb",
+		Title:          "Non-git PRD batch",
+		RepoPath:       nonGitDir,
+		WorkspaceMode:  domain.WorkspaceGitWorktree,
+		QueueFile:      queueFile,
+		MaxConcurrency: 2,
+	})
+	if err != nil {
+		t.Fatalf("StartBatch non-git: %v", err)
+	}
+	if ngDetail.Batch.WorkspaceMode != domain.WorkspaceProjectDir || ngDetail.Batch.AutoMerge {
+		t.Fatalf("expected non-git downgrade to project_dir with autoMerge=false, got mode=%s autoMerge=%v", ngDetail.Batch.WorkspaceMode, ngDetail.Batch.AutoMerge)
+	}
+	ngFinal := waitBatchDone(t, st, ngDetail.Batch.ID, 10*time.Second)
+	if ngFinal.Batch.Status != domain.BatchCompleted || ngFinal.Batch.CompletedItems != 2 {
+		t.Fatalf("expected non-git batch COMPLETED (2 items), got status=%s completed=%d items=%+v", ngFinal.Batch.Status, ngFinal.Batch.CompletedItems, ngFinal.Items)
+	}
+	updatedQ, _ := os.ReadFile(queueFile)
+	if strings.Count(string(updatedQ), `"status": "done"`) != 2 {
+		t.Fatalf("expected both queue items marked done on disk, got:\n%s", string(updatedQ))
+	}
+
+	// 3. Batch WAITING_HITL releases concurrency=1 slot so B completes while A waits; C waits until A is approved
+	hitlDetail, err := eng.StartBatch(ctx, BatchStartRequest{
+		PlaybookID:     "fast_pb",
+		Title:          "HITL Slot Release Batch",
+		RepoPath:       nonGitDir,
+		MaxConcurrency: 1,
+		Items: []BatchItemSpec{
+			{Key: "A", Title: "Needs Approval", SourceType: "jira", SourceURL: "https://jira.example.com/browse/A", PlaybookID: "hitl_pb"},
+			{Key: "B", Title: "Independent Fast", SourceType: "github", SourceURL: "https://github.com/org/repo/issues/2", PlaybookID: "fast_pb"},
+			{Key: "C", Title: "Depends on A", DependsOn: []string{"A"}, PlaybookID: "fast_pb"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartBatch HITL: %v", err)
+	}
+
+	// Wait until A is WAITING_HITL AND B is SUCCEEDED (proves slot release!)
+	deadline := time.Now().Add(10 * time.Second)
+	var roomAID string
+	for time.Now().Before(deadline) {
+		d, _ := st.GetBatchDetail(ctx, hitlDetail.Batch.ID)
+		byKey := map[string]domain.BatchItem{}
+		for _, it := range d.Items {
+			byKey[it.ItemKey] = it
+		}
+		if byKey["A"].Status == domain.BatchItemWaitingHITL && byKey["B"].Status == domain.BatchItemSucceeded {
+			if byKey["C"].Status != domain.BatchItemPending {
+				t.Fatalf("expected dependent C to stay PENDING while A waits HITL, got %s", byKey["C"].Status)
+			}
+			roomAID = byKey["A"].RoomID
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if roomAID == "" {
+		d, _ := st.GetBatchDetail(ctx, hitlDetail.Batch.ID)
+		t.Fatalf("expected A=WAITING_HITL and B=SUCCEEDED with maxConcurrency=1, got items=%+v", d.Items)
+	}
+	if d, _ := st.GetBatchRun(ctx, hitlDetail.Batch.ID); d.FailedItems != 0 {
+		t.Fatalf("expected WAITING_HITL NOT counted as failed, got failedItems=%d", d.FailedItems)
+	}
+
+	// Approve A's checkpoint -> A finishes -> C runs and completes
+	cps, err := st.ListHITLCheckpoints(ctx, roomAID)
+	if err != nil || len(cps) == 0 {
+		t.Fatalf("expected HITL checkpoint on room A, got %v err=%v", cps, err)
+	}
+	if _, err := eng.HITL().Resolve(ctx, cps[0].ID, "Approved", "ship it", false); err != nil {
+		t.Fatalf("resolve HITL: %v", err)
+	}
+
+	hitlFinal := waitBatchDone(t, st, hitlDetail.Batch.ID, 10*time.Second)
+	if hitlFinal.Batch.Status != domain.BatchCompleted || hitlFinal.Batch.CompletedItems != 3 || hitlFinal.Batch.FailedItems != 0 {
+		t.Fatalf("expected HITL batch COMPLETED (3 items), got status=%s items=%+v", hitlFinal.Batch.Status, hitlFinal.Items)
+	}
+}
+
+func waitBatchDone(t *testing.T, st *store.Store, batchID string, timeout time.Duration) domain.BatchDetail {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(timeout)
+	var final domain.BatchDetail
+	for time.Now().Before(deadline) {
+		d, _ := st.GetBatchDetail(ctx, batchID)
+		final = d
+		if d.Batch.Status == domain.BatchCompleted || d.Batch.Status == domain.BatchPartialFailed || d.Batch.Status == domain.BatchFailed {
+			return d
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	return final
+}

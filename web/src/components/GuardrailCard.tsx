@@ -16,6 +16,15 @@ export const GuardrailCard: React.FC<{ report: GuardrailReport }> = ({ report })
   const violating = report.violatingPaths ?? [];
   const changed = report.changedPaths ?? [];
   const verifies = report.verifyOutputs ?? [];
+  const hooks = report.hookSummary;
+  const hasHookActivity =
+    !!hooks &&
+    (hooks.preToolDenies > 0 ||
+      hooks.postToolFormats > 0 ||
+      hooks.postToolWarnings > 0 ||
+      hooks.stopRetries > 0 ||
+      (hooks.events?.length ?? 0) > 0);
+  const hookEvents = hooks?.events ?? [];
 
   return (
     <div
@@ -52,6 +61,9 @@ export const GuardrailCard: React.FC<{ report: GuardrailReport }> = ({ report })
           <CheckPill label="Perm" ok={report.permissionPassed} />
           <CheckPill label="Budget" ok={report.budgetPassed} />
           <CheckPill label="Verify" ok={report.verifyPassed} />
+          {hasHookActivity ? (
+            <CheckPill label={`Hooks (${hooks!.preToolDenies}d/${hooks!.postToolFormats}f/${hooks!.stopRetries}r)`} ok={hooks!.preToolDenies === 0} />
+          ) : null}
         </div>
       </div>
 
@@ -111,6 +123,56 @@ export const GuardrailCard: React.FC<{ report: GuardrailReport }> = ({ report })
                 </div>
               </div>
             </div>
+
+            {hasHookActivity && hooks ? (
+              <div className="space-y-1.5">
+                <div className="text-[10.5px] font-mono uppercase tracking-wider text-[var(--fg-muted)]">
+                  Project Hooks (In-Flight)
+                </div>
+                <div className="wm-metric-well space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--fg-secondary)]">
+                    <span className={hooks.preToolDenies > 0 ? "text-[var(--status-fail-fg)]" : ""}>
+                      PreToolUse denies: {hooks.preToolDenies}
+                    </span>
+                    <span>·</span>
+                    <span>PostToolUse formats: {hooks.postToolFormats}</span>
+                    {hooks.postToolWarnings > 0 ? (
+                      <>
+                        <span>·</span>
+                        <span className="text-[var(--status-watch)]">warnings: {hooks.postToolWarnings}</span>
+                      </>
+                    ) : null}
+                    <span>·</span>
+                    <span>Stop warm-retries: {hooks.stopRetries}</span>
+                  </div>
+                  {hookEvents.length > 0 ? (
+                    <div className="max-h-36 overflow-auto space-y-1 font-mono text-[10.5px]">
+                      {hookEvents.slice(0, 12).map((ev, idx) => (
+                        <div key={idx} className="flex items-start gap-2 text-[var(--fg-prose)]">
+                          <span
+                            className={`shrink-0 uppercase ${
+                              ev.action === "deny"
+                                ? "text-[var(--status-fail-fg)]"
+                                : ev.action === "continue" || ev.action === "lint_warn"
+                                  ? "text-[var(--status-watch)]"
+                                  : "text-[var(--status-pass)]"
+                            }`}
+                          >
+                            {ev.action}
+                          </span>
+                          <span className="text-[var(--fg-muted)] shrink-0">{ev.event}</span>
+                          <span className="truncate">
+                            {ev.toolName ? `${ev.toolName} ` : ""}
+                            {ev.target ? `${ev.target} — ` : ""}
+                            {ev.reason || ""}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
 
             {verifies.length > 0 ? (
               <div className="space-y-1.5">

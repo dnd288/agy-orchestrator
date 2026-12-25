@@ -155,12 +155,18 @@ func RollbackPaths(ctx context.Context, workDir string, statusMap map[string]str
 	return rolled
 }
 
+// IsAoInternalRuntimePath reports whether p is an ephemeral ao control-plane artifact path.
+func IsAoInternalRuntimePath(p string) bool {
+	return isAoInternalRuntimePath(p)
+}
+
 func isAoInternalRuntimePath(p string) bool {
 	p = filepath.ToSlash(strings.TrimSpace(p))
 	return strings.HasPrefix(p, ".ao/runtime/") ||
 		strings.HasPrefix(p, ".ao/artifacts/") ||
 		strings.HasPrefix(p, ".ao/workflows/") ||
 		p == ".ao/swarm_brief.md" ||
+		p == ".ao/secrets.env" ||
 		p == ".agents/rules/ao-pod-contract.md"
 }
 
@@ -196,6 +202,16 @@ func parsePorcelainPaths(status string) []string {
 		out = append(out, e.path)
 	}
 	return out
+}
+
+// MatchesAnyPattern reports whether path matches any glob pattern in patterns.
+func MatchesAnyPattern(path string, patterns []string) bool {
+	return matchesAnyPattern(path, patterns)
+}
+
+// MatchGlob reports whether path matches a single ao scope glob pattern.
+func MatchGlob(path, pat string) bool {
+	return matchGlob(path, pat)
 }
 
 func matchesAnyPattern(path string, patterns []string) bool {

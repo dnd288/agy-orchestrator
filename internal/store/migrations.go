@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS guardrail_reports (
   budget_reason      TEXT,
   verify_passed      INTEGER NOT NULL DEFAULT 0,
   verify_outputs_json TEXT NOT NULL DEFAULT '[]',
+  hook_summary_json  TEXT NOT NULL DEFAULT '{}',
   summary            TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
 );
@@ -405,6 +406,8 @@ CREATE TABLE IF NOT EXISTS batch_items (
   batch_id        TEXT NOT NULL REFERENCES batch_runs(id) ON DELETE CASCADE,
   item_key        TEXT NOT NULL,
   title           TEXT NOT NULL,
+  source_type     TEXT,
+  source_url      TEXT,
   playbook_id     TEXT,
   wave_index      INTEGER NOT NULL,
   batch_order     INTEGER NOT NULL,

@@ -20,16 +20,17 @@ This document explains how **Agy Orchestrator (`ao`)** is organized internally, 
 
 ```text
 agy-orchestrator/
-├── cmd/ao/                      # CLI entrypoints: serve, setup, mcp, exec, batch, validate, import-workmesh, run, trace, analyze, doctor
+├── cmd/ao/                      # CLI entrypoints: serve, setup, mcp, exec, batch, hook, worktree, validate, import-workmesh, run, trace, analyze, doctor
 ├── internal/
 │   ├── agy/                     # PodCompiler, PodRunner (--settings Orchestrator/teamwork), StreamParser, TranscriptTailer, WorkspaceManager (serialized MergeAndFinalize & RemoveWorktree)
 │   ├── catalog/                 # Embedded Core Kit (ao-builder agent, 6 archetypes, 8 skills, 3 starter playbooks)
-│   ├── config/                  # Env/secrets loader, agy CLI, model capabilities & Orchestrator defaults probe, Tailscale IP detection, HealthReport
+│   ├── config/                  # Env/secrets loader (.ao/secrets.env), capabilities.go (host CLI/MCP/CI probe), agy CLI & model probe, Tailscale IP detection, HealthReport
 │   ├── debate/                  # Unified artifact diffing & DebateFinding filtering/formatting
 │   ├── domain/                  # Core entities: Room, Run, BatchRun/BatchItem, PodTicket, GuardrailReport, WatchCursor, HITLCheckpoint/Resolution, TraceSpan
 │   ├── export/                  # Markdown and standalone HTML View Report exporters
 │   ├── gate/                    # System 0 CommandRunner & Guarded Chains (chain.go), System 1 (Jev / Gemini / agy_decision / HITL triage / watch JSON), System 2 completer
 │   ├── guardrail/               # 4-Layer Guardrails: scope.go, permission.go, budget.go, verify.go
+│   ├── hook/                    # Dual-mode project-native lifecycle hooks (`ao hook pre-tool|post-tool|stop`), `ao-hooks/v1` policy merge, and `AO_HOOK_LOG_FILE` telemetry
 │   ├── mcp/                     # 4-tool Hybrid Code Mode MCP server (ao_search, ao_execute via pure-Go goja sandbox, ao_run_gate, ao_hitl; Streamable HTTP POST /mcp + stdio JSON-RPC 2.0) + resources
 │   ├── playbook/                # ao/v1 YAML parser, validator, read-only watch policy, cycle detector, catalog overlay loader, Workmesh importer
 │   ├── runtime/                 # DAG engine (with stage.when & watch), System 0 Batch Wave orchestrator (batch.go, batch_queue.go), Pod/Supervisor stages, 3-tier Hybrid HITL, @pm curator
@@ -66,7 +67,8 @@ By wrapping `agy`'s native orchestration primitives rather than re-implementing 
    - Captures pre-Pod git snapshots (`HEAD` + dirty baseline), applies sandbox/permission flags, tracks live turns/subagents/tokens/USD with process-group kill (`Setpgid: true` + `SIGKILL`), enforces post-Pod uncommitted and `HEAD` path scopes with automatic rollback, and runs `verify_commands` independently on `HEAD`.
    - Blocks destructive shell commands (`git push --force`, `git push -f`, `rm -rf /`, `git reset --hard`) via `playbook.IsDestructiveCommand`, and restricts `watch` polling scripts to read-only CLI allowlists (`gh`, `curl` GET/HEAD, read-only `git`, `jq`, etc.) via `playbook.IsReadOnlyWatchCommand`.
    - **`watch` Async Gate (`internal/runtime/watch.go`)**: Polls without opening an `agy` session (`0` tokens), hashes and deduplicates events via SHA-256 against `watch_cursors`, evaluates deterministic `trigger_when` expressions, writes compact `.ao/artifacts/<stage_id>_delta.json` payloads, and resumes cleanly after restarts (`ResumeCursor.WatchStageID`).
-   - **Batch Wave Orchestrator (`internal/runtime/batch.go`, `batch_queue.go`)**: Computes topological dependency waves across queue items (`ComputeBatchWaves`), schedules independent child War-Rooms in parallel up to `max_concurrency` with `avoid_path_overlap` checks, serializes merges via `MergeAndFinalize`, and atomically syncs queue JSON (`SyncQueueFileItemDone`) at `0` orchestrator tokens.
+   - **In-Flight Project-Native Hooks (`internal/hook/`, `cmd/ao/hook.go`)**: Dual-mode Antigravity lifecycle hooks (`ao hook pre-tool|post-tool|stop`) reading base `<repo>/.ao/hooks.yaml` and stacking tamper-proof stage policy via `AO_HOOK_POLICY_FILE` outside the worktree (protecting `.ao/secrets.env`, `.agents/hooks.json`, and `.ao/hooks.yaml`), logging to `AO_HOOK_LOG_FILE` (`system0_hook` spans).
+   - **Batch Wave Orchestrator (`internal/runtime/batch.go`, `batch_queue.go`)**: Computes topological dependency waves across Universal Work Queue items (`ComputeBatchWaves`, supporting `git_worktree`, automatic non-git `project_dir` downgrade, and `scratch_ro`), schedules independent child War-Rooms in parallel up to `max_concurrency` with `avoid_path_overlap` checks, releases concurrency slots when an item pauses at `WAITING_HITL` while dependents wait for approval, serializes merges via `MergeAndFinalize`, and atomically syncs queue JSON (`SyncQueueFileItemDone`) at `0` orchestrator tokens.
    - **Guarded Chains & `goja` Code Mode (`internal/gate/chain.go`, `internal/mcp/codemode_exec.go`)**: Executes multi-step verified shell chains (`ao_run_gate` `steps`) and batched synchronous `ao.*` SDK calls (`ao_execute`), recording `bypassedLlmCalls` in `system0_gate` / `system0_codemode` `TraceSpan`s.
    - Standalone `command_gate` stages prepare worktrees when needed and execute shell commands in the active workspace with `on_pass` and `on_fail` DAG jumps.
 
@@ -117,7 +119,7 @@ By wrapping `agy`'s native orchestration primitives rather than re-implementing 
 - **`project_dir`**: Executes directly in `room.RepoPath` under System 0 Scope Guard rollback protection.
 - **`scratch_ro`**: Provisions an isolated directory under `data/workspaces/<roomId>/<attemptId>/` with materialized evidence files (`.ao/runtime/evidence/`) when no target git repository is needed.
 
-For git repositories, `EnsureGitInfoExclude` appends runtime artifact patterns (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/swarm_brief.md`, `.ao/runtime/`, plus dynamically synthesized `.agents/agents/<role>/` and mirrored `.agents/skills/<skill>/`) into `.git/info/exclude` so ephemeral Pod files never pollute `git diff` or commits.
+For git repositories, `EnsureGitInfoExclude` appends runtime artifact patterns (`.agents/rules/ao-pod-contract.md`, `.ao/workflows/`, `.ao/swarm_brief.md`, `.ao/runtime/`, `.ao/secrets.env`, plus dynamically synthesized `.agents/agents/<role>/` and mirrored `.agents/skills/<skill>/`) into `.git/info/exclude` so ephemeral Pod files never pollute `git diff` or commits. Under `gitMode: commit`, `.ao/secrets.env` is also added to `.gitignore`. Under `gitMode: local_excluded`, `CompilePod` mirrors `.agents/hooks.json` and `.ao/hooks.yaml` from the main repo into linked worktrees so project hooks continue to run inside every Pod.
 
 ---
 

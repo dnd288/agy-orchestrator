@@ -91,6 +91,7 @@ type Playbook struct {
 	SharedContext *SharedContextConfig  `yaml:"shared_context,omitempty" json:"sharedContext,omitempty"`
 	HITL          *HITLAutoAnswerConfig `yaml:"hitl,omitempty" json:"hitl,omitempty"`
 	Batch         *BatchPolicyConfig    `yaml:"batch,omitempty" json:"batch,omitempty"`
+	RequiredTools []string              `yaml:"required_tools,omitempty" json:"requiredTools,omitempty"`
 	Roles         map[string]Role       `yaml:"roles" json:"roles"`
 	Stages        []Stage               `yaml:"stages" json:"stages"`
 }
@@ -105,6 +106,8 @@ type Role struct {
 	Orchestrator      *domain.RoleOrchestratorConfig `yaml:"orchestrator,omitempty" json:"orchestrator,omitempty"`
 	ReadOnly          bool                           `yaml:"read_only,omitempty" json:"readOnly,omitempty"`
 	Skills            []string                       `yaml:"skills,omitempty" json:"skills,omitempty"`
+	EnvVars           []string                       `yaml:"env_vars,omitempty" json:"envVars,omitempty"`
+	RequiredTools     []string                       `yaml:"required_tools,omitempty" json:"requiredTools,omitempty"`
 	CanWriteArtifacts []string                       `yaml:"can_write_artifacts,omitempty" json:"canWriteArtifacts,omitempty"`
 	Soul              string                         `yaml:"soul,omitempty" json:"soul,omitempty"`
 }

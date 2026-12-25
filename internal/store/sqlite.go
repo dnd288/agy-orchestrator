@@ -73,6 +73,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "guardrail_reports", "role_id", "TEXT"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn(ctx, "guardrail_reports", "hook_summary_json", "TEXT NOT NULL DEFAULT '{}'"); err != nil {
+		return err
+	}
 	if err := s.ensureColumn(ctx, "batch_runs", "ignored_overlap_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return err
 	}
@@ -80,6 +83,12 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "batch_runs", "post_merge_verify_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "batch_items", "source_type", "TEXT"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "batch_items", "source_url", "TEXT"); err != nil {
 		return err
 	}
 	return s.seedBuiltinActors(ctx)

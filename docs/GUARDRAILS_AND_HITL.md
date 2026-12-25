@@ -59,6 +59,40 @@ Agents cannot pass a stage merely by claiming tests succeeded in prose:
 - If `require_clean_git: true`, `ao` additionally asserts `git status --porcelain` is empty.
 - If any guardrail layer fails and the stage has `pod.max_retries` remaining, `executePodStage` feeds the exact failed verify command output and rolled-back paths into the next attempt's `Previous Attempt Feedback / Guardrail Rejection` block.
 
+### In-Flight Project-Native Hooks (`ao hook pre-tool|post-tool|stop`)
+
+Alongside post-exit Go System 0 checks, `ao` supports dual-mode Antigravity lifecycle hooks configured per repo in `.ao/hooks.yaml` + `.agents/hooks.json` (`internal/hook/`, `cmd/ao/hook.go`):
+- **Interactive `agy`**: enforces the repo's base policy (`protected_paths`, `allowed_paths`, destructive command blocking, `post_edit_formatters`, and `fast_verify_commands` on dirty git trees).
+- **AO Pods**: `pod_stage.go` writes a tamper-proof `PodRuntimePolicy` JSON outside the worktree (`AO_HOOK_POLICY_FILE`) so Pods cannot alter `.agents/hooks.json`, `.ao/hooks.yaml`, or `.ao/secrets.env`; `ao hook` merges base + stage policy, catches `mcp_agy-fast_fast_apply_edits` / `fast_run_checks`, enforces `max_subagents` on `invoke_subagent`/`swarm`, runs formatters cleanly without `overwriteResult`, and caps `Stop` fast-verify warm retries (default **`2`**).
+- **Git Modes**: `ao.setupProject` supports `gitMode: commit` (with `command -v ao` guard in `.agents/hooks.json` and `.ao/secrets.env` in `.gitignore`) or `gitMode: local_excluded` (hidden via `.git/info/exclude`, auto-mirrored into `.worktrees/rm_*` by `CompilePod`).
+- **Telemetry**: Hook actions stream to an append-only `AO_HOOK_LOG_FILE` outside the worktree, summarized into `GuardrailReport.hookSummary` and recorded as `system0_hook` trace spans.
+- **Role-Scoped Project Secrets (`.ao/secrets.env`)**: Project-local secrets live in `<repo>/.ao/secrets.env` (mode `0600`, always gitignored/excluded). Values are loaded into the thread-safe telemetry redactor (`Redactor.AddSecrets`) and injected **only** into Pods whose role declares `env_vars: [...]` (never overriding `AO_*` control vars or host AI keys); shell commands referencing `.ao/secrets.env` are denied by `PreToolUse`.
+
+Example `<repo>/.ao/hooks.yaml` (`ao-hooks/v1`):
+
+```yaml
+version: ao-hooks/v1
+git_mode: commit              # commit | local_excluded
+protected_paths:
+  - .env*
+  - infra/**
+allowed_paths:
+  - src/**
+  - tests/**
+post_edit_formatters:
+  - extensions: [".go"]
+    command: "gofmt -w {{file}}"
+    timeout_sec: 15
+fast_verify_commands:
+  - "go vet ./..."
+require_clean_git: false
+max_stop_retries: 2
+external_tools:
+  - name: jira
+    cli: jira
+    mutating_patterns: ["issue create", "issue edit", "issue transition"]
+```
+
 ---
 
 ## 2. Isolated Cross-Model Review (`review_loop`)

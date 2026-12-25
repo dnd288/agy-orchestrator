@@ -12,6 +12,7 @@ import (
 	"agy-orchestrator/internal/config"
 	"agy-orchestrator/internal/domain"
 	"agy-orchestrator/internal/guardrail"
+	"agy-orchestrator/internal/hook"
 	"agy-orchestrator/internal/playbook"
 )
 
@@ -369,6 +370,63 @@ func (e *Engine) runSinglePodAttempt(
 		}
 	}
 
+	// Prepare tamper-proof hook runtime policy/state/log files outside the worktree.
+	dataDir := "data"
+	if e.cfg != nil && strings.TrimSpace(e.cfg.DataDir) != "" {
+		dataDir = e.cfg.DataDir
+	}
+	hookRuntimeDir := filepath.Join(dataDir, "runtime")
+	hookPolicyFile := filepath.Join(hookRuntimeDir, attemptID+"-hook-policy.json")
+	hookLogFile := filepath.Join(hookRuntimeDir, attemptID+"-hook-events.jsonl")
+	hookStateFile := filepath.Join(hookRuntimeDir, attemptID+"-hook-state.json")
+	_ = hook.WritePodRuntimePolicy(hookPolicyFile, hook.PodRuntimePolicy{
+		RoomID:             rm.ID,
+		RunID:              st.runID,
+		StageID:            stage.ID,
+		RoleID:             roleID,
+		PodTicketID:        ticket.ID,
+		WorkDir:            prep.WorkDir,
+		ReadOnly:           guard.ReadOnly,
+		AllowedPaths:       guard.AllowedPaths,
+		ProtectedPaths:     guard.ProtectedPaths,
+		MaxSubagents:       guard.MaxSubagents,
+		SubagentPolicy:     guard.SubagentPolicy,
+		FastVerifyCommands: guard.FastVerifyCommands,
+		RequireCleanGit:    guard.RequireCleanGit,
+		MaxStopRetries:     guard.MaxStopRetries,
+		LogFile:            hookLogFile,
+		StateFile:          hookStateFile,
+	})
+	defer func() {
+		_ = os.Remove(hookPolicyFile)
+		_ = os.Remove(hookLogFile)
+		_ = os.Remove(hookStateFile)
+		_ = os.Remove(hookStateFile + ".lock")
+	}()
+
+	// Load project-local .ao/secrets.env (register all values in redactor, inject only role.EnvVars).
+	var roleEnvVars map[string]string
+	if strings.TrimSpace(rm.RepoPath) != "" {
+		if projSecrets, serr := config.LoadProjectSecrets(rm.RepoPath); serr == nil && len(projSecrets) > 0 {
+			vals := make([]string, 0, len(projSecrets))
+			for _, v := range projSecrets {
+				vals = append(vals, v)
+			}
+			if e.tracer != nil && e.tracer.Redactor() != nil {
+				e.tracer.Redactor().AddSecrets(vals...)
+			}
+			if len(role.EnvVars) > 0 {
+				roleEnvVars = map[string]string{}
+				for _, k := range role.EnvVars {
+					k = strings.TrimSpace(k)
+					if v, ok := projSecrets[k]; ok && v != "" {
+						roleEnvVars[k] = v
+					}
+				}
+			}
+		}
+	}
+
 	podStarted := time.Now()
 	childSeen := map[string]bool{}
 	podRes, execErr := e.podRunner.Execute(budgetCtx, agy.PodExecRequest{
@@ -389,6 +447,9 @@ func (e *Engine) runSinglePodAttempt(
 		BinaryPath:       e.cfg.AgyBinary,
 		BrainDir:         e.cfg.AgyBrainDir,
 		MCPURL:           e.mcpURL(),
+		HookPolicyFile:   hookPolicyFile,
+		HookLogFile:      hookLogFile,
+		RoleEnvVars:      roleEnvVars,
 		Budget:           tracker,
 		OnDelta: func(d string) {
 			e.emitEvent(domain.SSEEvent{
@@ -482,6 +543,45 @@ func (e *Engine) runSinglePodAttempt(
 		summaryParts = append(summaryParts, fmt.Sprintf("All 4 guardrails passed (changed=%d, verify=%d cmd(s))", len(scopeRes.ChangedPaths), len(verifyOuts)))
 	}
 
+	hookSummary := hook.SummarizeEventLog(hookLogFile)
+	if hookSummary != nil {
+		var hParts []string
+		if hookSummary.PreToolDenies > 0 {
+			hParts = append(hParts, fmt.Sprintf("%d deny", hookSummary.PreToolDenies))
+		}
+		if hookSummary.PostToolFormats > 0 {
+			hParts = append(hParts, fmt.Sprintf("%d format", hookSummary.PostToolFormats))
+		}
+		if hookSummary.PostToolWarnings > 0 {
+			hParts = append(hParts, fmt.Sprintf("%d lint-warn", hookSummary.PostToolWarnings))
+		}
+		if hookSummary.StopRetries > 0 {
+			hParts = append(hParts, fmt.Sprintf("%d stop-retry", hookSummary.StopRetries))
+		}
+		if len(hParts) > 0 {
+			summaryParts = append(summaryParts, "hooks: "+strings.Join(hParts, ", "))
+		}
+		for _, hev := range hookSummary.Events {
+			stStatus := domain.SpanStatusOK
+			if hev.Action == "deny" {
+				stStatus = domain.SpanStatusError
+			}
+			e.tracer.RecordSpan(ctx, domain.TraceSpan{
+				RunID:        st.runID,
+				RoomID:       rm.ID,
+				StageExecID:  stageExecID,
+				AttemptID:    attemptID,
+				SpanKind:     domain.SpanKindHook,
+				Name:         fmt.Sprintf("hook:%s:%s", hev.Event, hev.Action),
+				RoleID:       roleID,
+				ExecutorType: "system0",
+				Status:       stStatus,
+				DurationMs:   hev.DurationMs,
+				ErrorMessage: hev.Reason,
+			}, nil)
+		}
+	}
+
 	gr := domain.GuardrailReport{
 		ID:               domain.NewID("grd"),
 		PodTicketID:      ticket.ID,
@@ -500,6 +600,7 @@ func (e *Engine) runSinglePodAttempt(
 		BudgetReason:     budReason,
 		VerifyPassed:     verifyOK,
 		VerifyOutputs:    verifyOuts,
+		HookSummary:      hookSummary,
 		Summary:          strings.Join(summaryParts, " | "),
 		CreatedAt:        domain.NowRFC3339(),
 	}

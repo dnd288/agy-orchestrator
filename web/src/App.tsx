@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
+  ExternalLink,
   FolderKanban,
   Layers,
   PanelLeft,
@@ -344,6 +345,26 @@ export const App: React.FC = () => {
                             branch:{roomDetail.room.branchName}
                           </span>
                         ) : null}
+                        {(() => {
+                          const meta = (roomDetail.room.contextMeta ?? {}) as Record<string, unknown>;
+                          const vars = (meta.vars && typeof meta.vars === "object" ? meta.vars : {}) as Record<string, unknown>;
+                          const rawUrl = typeof meta.sourceUrl === "string" ? meta.sourceUrl : typeof vars.source_url === "string" ? vars.source_url : "";
+                          const rawType = typeof meta.sourceType === "string" ? meta.sourceType : typeof vars.source_type === "string" ? vars.source_type : "";
+                          const trimmedUrl = rawUrl.trim();
+                          const isSafe = trimmedUrl.startsWith("https://") || trimmedUrl.startsWith("http://");
+                          if (!isSafe) return null;
+                          return (
+                            <a
+                              href={trimmedUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--surface-t1)] border border-[var(--border-subtle)] text-[var(--accent)] hover:underline truncate max-w-[220px]"
+                            >
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{rawType ? `${rawType} ticket` : "source ticket"}</span>
+                            </a>
+                          );
+                        })()}
                         {guardrailBlocks > 0 ? (
                           <span className="px-1.5 py-0.5 rounded bg-[var(--status-fail-bg)] border border-[var(--status-fail-border)] text-[var(--status-fail-fg)]">
                             {guardrailBlocks} guardrail block(s)

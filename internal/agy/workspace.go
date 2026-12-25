@@ -536,8 +536,47 @@ func DefaultRuntimeExcludePatterns() []string {
 		".ao/artifacts/",
 		".ao/workflows/",
 		".ao/swarm_brief.md",
+		".ao/secrets.env",
 		".agents/rules/ao-pod-contract.md",
 	}
+}
+
+// EnsureGitignoreEntries appends missing entries to <repoPath>/.gitignore cleanly.
+func EnsureGitignoreEntries(repoPath string, patterns ...string) error {
+	if strings.TrimSpace(repoPath) == "" || len(patterns) == 0 {
+		return nil
+	}
+	giPath := filepath.Join(repoPath, ".gitignore")
+	existingBytes, err := os.ReadFile(giPath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	content := string(existingBytes)
+	existingLines := map[string]bool{}
+	for _, line := range strings.Split(content, "\n") {
+		existingLines[strings.TrimSpace(line)] = true
+	}
+	var toAdd []string
+	for _, p := range patterns {
+		p = strings.TrimSpace(p)
+		if p != "" && !existingLines[p] {
+			toAdd = append(toAdd, p)
+			existingLines[p] = true
+		}
+	}
+	if len(toAdd) == 0 {
+		return nil
+	}
+	var buf strings.Builder
+	buf.WriteString(content)
+	if len(content) > 0 && !strings.HasSuffix(content, "\n") {
+		buf.WriteByte('\n')
+	}
+	for _, p := range toAdd {
+		buf.WriteString(p)
+		buf.WriteByte('\n')
+	}
+	return os.WriteFile(giPath, []byte(buf.String()), 0o644)
 }
 
 func EnsureGitInfoExclude(gitDirOrWorktree string, patterns ...string) error {

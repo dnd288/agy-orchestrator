@@ -140,7 +140,24 @@ func (c *Compiler) CompilePod(opts CompileOptions) (CompiledPod, error) {
 		}
 	}
 
-	// 5. Generate workflow script or swarm brief depending on Pod mode
+	// 5. Mirror local_excluded project hooks from main repo into linked worktree so Pod hooks always run.
+	if strings.TrimSpace(opts.Room.RepoPath) != "" && opts.WorkDir != opts.Room.RepoPath {
+		for _, rel := range []string{".agents/hooks.json", ".ao/hooks.yaml"} {
+			src := filepath.Join(opts.Room.RepoPath, filepath.FromSlash(rel))
+			dst := filepath.Join(opts.WorkDir, filepath.FromSlash(rel))
+			if _, dstErr := os.Stat(dst); os.IsNotExist(dstErr) {
+				if raw, srcErr := os.ReadFile(src); srcErr == nil {
+					if mkErr := os.MkdirAll(filepath.Dir(dst), 0o755); mkErr == nil {
+						if wErr := os.WriteFile(dst, raw, 0o644); wErr == nil {
+							excludePatterns = append(excludePatterns, rel)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 6. Generate workflow script or swarm brief depending on Pod mode
 	switch opts.Ticket.Mode {
 	case domain.PodModeWorkflow:
 		wfPath := filepath.Join(opts.WorkDir, ".ao", "workflows", safeSegment(opts.Ticket.StageID, "stage")+".py")

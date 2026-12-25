@@ -128,6 +128,7 @@ export interface Room {
   branchName?: string;
   worktreePath?: string;
   externalConvId?: string;
+  contextMeta?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
 }
@@ -216,6 +217,24 @@ export interface VerifyCommandResult {
   output?: string;
 }
 
+export interface HookEventSummary {
+  timestamp: string;
+  event: string;
+  action: "deny" | "allow" | "format" | "lint_warn" | "continue" | string;
+  toolName?: string;
+  target?: string;
+  reason?: string;
+  durationMs?: number;
+}
+
+export interface HookSummary {
+  preToolDenies: number;
+  postToolFormats: number;
+  postToolWarnings: number;
+  stopRetries: number;
+  events?: HookEventSummary[];
+}
+
 export interface GuardrailReport {
   id: string;
   podTicketId: string;
@@ -232,6 +251,7 @@ export interface GuardrailReport {
   budgetReason?: string;
   verifyPassed: boolean;
   verifyOutputs?: VerifyCommandResult[];
+  hookSummary?: HookSummary;
   summary: string;
   createdAt: string;
 }
@@ -623,6 +643,8 @@ export interface BatchItem {
   batchId: string;
   itemKey: string;
   title: string;
+  sourceType?: string;
+  sourceUrl?: string;
   playbookId?: string;
   waveIndex: number;
   batchOrder: number;

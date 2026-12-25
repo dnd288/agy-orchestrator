@@ -54,7 +54,7 @@ export const TraceInspector: React.FC<{
   const barColor = (sp: TraceSpan) => {
     if (sp.status === "ERROR" || sp.status === "FAILED") return "var(--status-fail)";
     if (sp.spanKind === "guardrail") return "var(--status-pass)";
-    if (sp.spanKind === "system0_watch" || sp.spanKind === "system0_gate") return "var(--status-watch)";
+    if (sp.spanKind === "system0_watch" || sp.spanKind === "system0_gate" || sp.spanKind === "system0_hook") return "var(--status-watch)";
     return "var(--accent)";
   };
 
